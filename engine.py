@@ -230,10 +230,12 @@ def handle_reply(db, mail, parse, msg, now):
     elif g is not None:
         parsed = parse(msg["body"])
         note = _apply(db, mail, g, parsed, msg["at"], now)
+    keep = g is not None  # the inbox may be someone's personal Gmail: store nothing of unrelated mail
     with db:
         db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?,?,?)",
-                   (msg["msg_id"], g and g["event_id"], g and g["guest_id"], msg["at"], msg["from"],
-                    msg["subject"], msg["body"][:5000], parsed and json.dumps(parsed), note))
+                   (msg["msg_id"], g and g["event_id"], g and g["guest_id"], msg["at"],
+                    msg["from"] if keep else None, msg["subject"] if keep else None,
+                    msg["body"][:5000] if keep else None, parsed and json.dumps(parsed), note))
 
 
 def _apply(db, mail, g, p, at, now):

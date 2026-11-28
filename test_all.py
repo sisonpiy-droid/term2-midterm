@@ -309,6 +309,8 @@ def test_replies_matched_safely():
     mail.queue[-1]["msg_id"] = db.execute("SELECT msg_id FROM inbox WHERE guest_id='G001'").fetchone()[0]
     engine.tick(db, mail, fake_parse, T0 + 6 * MIN)
     assert db.execute("SELECT COUNT(*) FROM inbox WHERE guest_id='G001'").fetchone()[0] == 1
+    stranger = db.execute("SELECT sender, subject, body FROM inbox WHERE msg_id='x1'").fetchone()
+    assert tuple(stranger) == (None, None, None)  # unrelated mail: only its ID is kept
     run(db, mail, 119, start_min=7)
     reply(mail, 2, "yes", 120)  # lands the minute the window closes: too late
     engine.tick(db, mail, fake_parse, T0 + 120 * MIN)
