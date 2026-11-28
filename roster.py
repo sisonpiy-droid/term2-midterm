@@ -31,19 +31,110 @@ EVENT_HEADERS = ["Event ID", "Event Name", "Venue Capacity", "Host Email", "Remi
                  "RSVP Window (mins)"]
 
 
-def workbook(guests, event):
-    """A roster workbook in the format load() reads. guests: rows of GUEST_HEADERS; event: one row."""
+GUEST_ROWS = 300  # rows of the template that carry dropdowns and checks
+GREEN, PALE, RED = "2F5D50", "FFF8E1", "FDE2E1"
+
+
+def _help(ws, cells, title, text, kind=None, **kw):
+    """Excel input hint (shown when the cell is selected) and, with kind, a hard check on typing."""
+    from openpyxl.worksheet.datavalidation import DataValidation
+    dv = DataValidation(type=kind, allow_blank=True, showInputMessage=True, showErrorMessage=bool(kind),
+                        promptTitle=title[:32], prompt=text[:255], errorTitle=title[:32],
+                        error=kw.pop("error", text)[:255], **kw)
+    ws.add_data_validation(dv)
+    dv.add(cells)
+
+
+def workbook(guests=(), event=None):
+    """The roster template, or a filled roster when guests/event are given (sample + tests).
+    Sheets: Start here (instructions), Guests, Event. load() ignores Start here."""
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    head = dict(font=Font(bold=True, color="FFFFFF"), fill=PatternFill("solid", fgColor=GREEN),
+                alignment=Alignment(vertical="center"))
     wb = openpyxl.Workbook()
-    gs = wb.active
-    gs.title = "Guests"
-    for row in [GUEST_HEADERS, *guests]:
+
+    st = wb.active
+    st.title = "Start here"
+    st.sheet_view.showGridLines = False
+    st.column_dimensions["A"].width = 4
+    st.column_dimensions["B"].width = 100
+    lines = [
+        ("Basil & Brass: guest list for one event", Font(bold=True, size=16, color=GREEN)),
+        ("Fill in two sheets, save, and upload the file. Nothing is emailed until the file passes every check.", None),
+        ("", None),
+        ("1. Guests sheet: one row per guest", Font(bold=True, size=12)),
+        ("Name and Email are required. Each email can appear only once.", None),
+        ("VIP: pick Yes or No from the dropdown. Blank means No. VIPs get seats first if the venue fills up.", None),
+        ("Guest ID: leave blank and guests are numbered G001, G002... by row. Or type your own IDs.", None),
+        ("Don't add plus-ones as rows: guests tell us who they're bringing when they reply.", None),
+        ("", None),
+        ("2. Event sheet: fill row 2 only", Font(bold=True, size=12)),
+        ("Event ID: short code such as EV-01. Every email subject starts with it, e.g. [EV-01] Final headcount.", None),
+        ("Venue capacity: total seats, guests and their plus-ones together.", None),
+        ("Host email: gets the Final headcount, any VIP escalation, and any problem with this file.", None),
+        ("Reminder gap: minutes to wait before reminding a guest who hasn't replied (at most 2 reminders).", None),
+        ("RSVP window: minutes from the invitations to the Final headcount. Keep it to 120 or less.", None),
+        ("", None),
+        ("Example Event row", Font(bold=True, size=12)),
+        ("EV-01 | Client dinner | 80 | host@basilbrass.in | 30 | 120", Font(name="Consolas")),
+        ("This sends reminders at 30 and 60 minutes and the final headcount 2 hours after upload.", None),
+        ("", None),
+        ("What guests and the host receive", Font(bold=True, size=12)),
+        ("Guests: an invitation asking if they're coming, who they're bringing, and dietary needs; up to 2 "
+         "reminders; one follow-up if their answer is unclear; a waitlist note if the venue is full.", None),
+        ("Nobody who declines or asks to be left alone is emailed again. The caterer is never contacted.", None),
+    ]
+    for i, (text, font) in enumerate(lines, start=2):
+        c = st.cell(i, 2, text)
+        c.alignment = Alignment(wrap_text=True, vertical="top")
+        if font:
+            c.font = font
+
+    gs = wb.create_sheet("Guests")
+    gs.append(GUEST_HEADERS)
+    for row in guests:
         gs.append(row)
+    for col, width in zip("ABCD", (12, 28, 36, 10)):
+        gs.column_dimensions[col].width = width
+    last = max(GUEST_ROWS, len(guests) + 1)
+    _help(gs, f"A2:A{last}", "Guest ID (optional)", "Leave blank to number guests G001, G002... by row.")
+    _help(gs, f"B2:B{last}", "Name", "Guest's name, used in their emails.")
+    _help(gs, f"C2:C{last}", "Email (required)", "One email per guest. Must contain @.", "custom",
+          formula1='ISNUMBER(SEARCH("@",C2))', error="That doesn't look like an email address.")
+    _help(gs, f"D2:D{last}", "VIP", "Yes or No. Blank means No.", "list", formula1='"Yes,No"',
+          error="Pick Yes or No.")
+    gs.conditional_formatting.add(f"C2:C{last}", FormulaRule(  # same email twice
+        formula=['AND(C2<>"",COUNTIF($C$2:$C$%d,C2)>1)' % last], fill=PatternFill("solid", fgColor=RED)))
+    gs.conditional_formatting.add(f"C2:C{last}", FormulaRule(  # name but no email
+        formula=['AND($B2<>"",$C2="")'], fill=PatternFill("solid", fgColor=RED)))
+
     es = wb.create_sheet("Event")
     es.append(EVENT_HEADERS)
-    es.append(event)
+    es.append(list(event) if event else [])
+    for col, width in zip("ABCDEF", (12, 34, 16, 30, 20, 20)):
+        es.column_dimensions[col].width = width
+    for col in "ABCDEF":
+        es[f"{col}2"].fill = PatternFill("solid", fgColor=PALE)
+    _help(es, "A2", "Event ID", "Short code such as EV-01. Starts every email subject.")
+    _help(es, "B2", "Event name", "Shown to guests, e.g. Client dinner, Koregaon Park.")
+    _help(es, "C2", "Venue capacity", "Total seats, guests + plus-ones together.", "whole",
+          operator="between", formula1="1", formula2="5000", error="A whole number of seats, 1 or more.")
+    _help(es, "D2", "Host email", "Gets the Final headcount and any escalation.", "custom",
+          formula1='ISNUMBER(SEARCH("@",D2))', error="That doesn't look like an email address.")
+    _help(es, "E2", "Reminder gap (minutes)", "Minutes before reminding a guest who hasn't replied. Max 2 reminders.",
+          "whole", operator="between", formula1="1", formula2="600", error="Whole minutes, 1 or more.")
+    _help(es, "F2", "RSVP window (minutes)", "Minutes from invitations to the Final headcount. 120 or less.",
+          "whole", operator="between", formula1="1", formula2="1440", error="Whole minutes, 1 or more.")
+
     for ws in (gs, es):
-        for col in "ABCDEF":
-            ws.column_dimensions[col].width = 22
+        for c in ws[1]:
+            for k, v in head.items():
+                setattr(c, k, v)
+        ws.row_dimensions[1].height = 22
+        ws.freeze_panes = "A2"
+    gs.sheet_properties.tabColor = es.sheet_properties.tabColor = GREEN
     return wb
 
 
@@ -62,14 +153,14 @@ def _find_sheet(wb, word, must_have):
     return None
 
 
-def _columns(ws, spec, where, errors):
+def _columns(ws, spec, where, errors, optional=()):
     headers = [_norm(c.value) for c in next(ws.iter_rows(max_row=1), [])]
     cols = {}
     for field, names in spec.items():
         hit = next((i for i, h in enumerate(headers) if h in names), None)
         if hit is None:  # loose match, e.g. "Reminder gap (mins)" -> "remindergapmins"
             hit = next((i for i, h in enumerate(headers) if any(h.startswith(n) for n in names)), None)
-        if hit is None:
+        if hit is None and field not in optional:
             errors.append(f"{where} sheet has no '{field.replace('_', ' ')}' column.")
         cols[field] = hit
     return cols
@@ -138,20 +229,18 @@ def load(path_or_file):
 
     guests = []
     if gs is not None:
-        cols = _columns(gs, GUEST_COLS, "Guests", errors)
+        cols = _columns(gs, GUEST_COLS, "Guests", errors, optional={"id"})
         ids, emails = set(), set()
         for n, r in enumerate(gs.iter_rows(min_row=2, values_only=True), start=2):
-            if not any(c not in (None, "") for c in r):
-                continue
             g = {f: _cell(r, i) for f, i in cols.items()}
-            gid = str(g["id"] or "").strip()
+            if all(g[f] in (None, "") for f in ("id", "name", "email")):
+                continue  # blank row (a VIP value alone, e.g. a pre-filled "No", is not a guest)
+            gid = str(g["id"] or "").strip() or f"G{n - 1:03}"  # blank ID: number by row
             email = str(g["email"] or "").strip().lower()
             vip = _norm(g["vip"]) if not isinstance(g["vip"], bool) else str(g["vip"]).lower()
-            label = gid or f"row {n}"
-            if not gid:
-                errors.append(f"Guests row {n} has no guest ID.")
-            elif gid in ids:
-                errors.append(f"Guest ID {gid} appears more than once.")
+            label = f"{gid} (row {n})"
+            if gid in ids:
+                errors.append(f"Guest ID {gid} appears more than once (row {n}).")
             if not email:
                 errors.append(f"Guest {label} has no email.")
             elif not EMAIL.match(email):

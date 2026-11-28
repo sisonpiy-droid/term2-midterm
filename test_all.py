@@ -131,6 +131,28 @@ def test_bad_files():
     assert warnings  # window over 2 hours
 
 
+def test_template_filled_like_a_host_would():
+    wb = roster.workbook()
+    assert wb.sheetnames == ["Start here", "Guests", "Event"]
+    # a text line starting with "=" is saved as a formula and Excel refuses to open the file
+    assert not [c.value for row in wb["Start here"].iter_rows() for c in row if str(c.value).startswith("=")]
+    gs, es = wb["Guests"], wb["Event"]
+    gs.append([None, "Asha Rao", "Asha@Example.com ", "Yes"])  # no ID, messy email
+    gs.append([None, "Vikram Shah", "vikram@example.com", None])  # VIP blank = No
+    for r in range(4, 50):
+        gs.cell(r, 4, "No")  # host dragged "No" down the VIP column
+    for col, v in enumerate(["EV-07", "Offsite", 40, "host@bb.test", 20, 90], start=1):
+        es.cell(2, col, v)
+    f = io.BytesIO()
+    wb.save(f)
+    f.seek(0)
+    ev, guests, errors, warnings = load(f)
+    assert not errors and not warnings, errors
+    assert [(g["guest_id"], g["email"], g["vip"]) for g in guests] == [
+        ("G001", "asha@example.com", True), ("G002", "vikram@example.com", False)]
+    assert ev["event_id"] == "EV-07" and ev["window_min"] == 90
+
+
 # ---------- 2-6. one guest at a time ----------
 
 def test_silent_guest_gets_two_reminders_max():
@@ -310,8 +332,9 @@ def test_web_demo_end_to_end():
     c = app.app.test_client()
 
     tpl = c.get("/template.xlsx")
-    _, guests, errors, _ = load(io.BytesIO(tpl.data))
-    assert tpl.status_code == 200 and not errors and len(guests) == 2
+    assert tpl.status_code == 200 and "guest_list.xlsx" in tpl.headers["Content-Disposition"]
+    _, _, errors, _ = load(io.BytesIO(tpl.data))
+    assert "The guest list is empty." in errors and "The Event sheet has no event row." in errors
 
     page = c.post("/", data={"roster": (roster_file(host=None), "r.xlsx")}).get_data(as_text=True)
     assert "No guest was emailed" in page and "no host email" in page

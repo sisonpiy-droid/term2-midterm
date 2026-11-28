@@ -31,6 +31,17 @@ copy .env.example .env   # then fill it in
 Open http://localhost:5000, download the roster template or upload `sample_roster.xlsx`
 (8 guests, 2 VIPs, capacity 6, 3-minute reminder gap, 10-minute window).
 
+**The roster template** (`roster_template.xlsx`, also on the page) opens on a *Start here* sheet
+explaining every field with an example. In Excel it has:
+- a Yes/No dropdown for VIP
+- warnings when an email has no @, or when a capacity or minute value isn't a whole number
+- red highlights for a repeated email, or a name with no email
+- hints that pop up when you click a cell
+- a frozen header row
+- the Event row to fill shaded yellow
+
+Guest IDs can be left blank: guests are numbered G001, G002… by row.
+
 **Demo mode** (no Gmail in `.env`): nothing leaves the laptop. Every guest's inbox and the host's
 inbox are on the page, you can type a reply as any guest (Gemini reads it for real), and the
 `+5 / +30 / +60 / +120 min` buttons move the clock forward so reminders, the escalation and the

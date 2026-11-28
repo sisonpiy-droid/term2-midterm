@@ -143,13 +143,10 @@ def demo_skip():
 
 @app.get("/template.xlsx")
 def template():
-    wb = roster.workbook(
-        [["G001", "Asha Rao", "asha@example.com", "Yes"], ["G002", "Vikram Shah", "vikram@example.com", "No"]],
-        ["EV-01", "Client dinner, Koregaon Park", 80, "host@example.com", 30, 120])
     f = io.BytesIO()
-    wb.save(f)
+    roster.workbook().save(f)
     f.seek(0)
-    return send_file(f, as_attachment=True, download_name="roster_template.xlsx")
+    return send_file(f, as_attachment=True, download_name="basil_brass_guest_list.xlsx")
 
 
 PAGE = """<!doctype html><html lang=en><meta charset=utf-8>
