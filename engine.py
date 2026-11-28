@@ -1,12 +1,11 @@
 """The RSVP loop: invites, replies, reminders, clarifications, seating, host reports.
 
-tick() is the whole system. It is called every 30 s with a clock value, a mailbox and a
+tick() is the whole system. app.py calls it every 30 s with a clock value, a mailbox and a
 reply parser, so tests can run a 2-hour event in milliseconds with fakes.
 """
 import json
 import sqlite3
 import time
-import traceback
 from collections import Counter
 
 MAX_REMINDERS = 2
@@ -259,12 +258,3 @@ def tick(db, mail, parse, now):
             close_event(db, mail, ev, now)
         else:
             _chase(db, mail, ev, now)
-
-
-def run(db, mail, parse, every=30):
-    while True:
-        try:
-            tick(db, mail, parse, time.time())
-        except Exception:
-            traceback.print_exc()  # e.g. Gmail down: everything is keyed, next tick picks up
-        time.sleep(every)

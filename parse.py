@@ -67,7 +67,10 @@ def clean(raw):
 
 def parse_reply(body):
     text = strip_quote(body)
-    if not text:
+    key = os.environ.get("GEMINI_API_KEY")
+    if not text or not key:
+        if not key:
+            print("GEMINI_API_KEY is not set: every reply counts as unclear")
         return dict(UNCLEAR)
     model = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -77,7 +80,7 @@ def parse_reply(body):
                              "responseSchema": SCHEMA},
     }
     req = urllib.request.Request(url, json.dumps(payload).encode(), {
-        "Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"]})
+        "Content-Type": "application/json", "x-goog-api-key": key})
     for attempt in (1, 2):
         try:
             with urllib.request.urlopen(req, timeout=45) as r:

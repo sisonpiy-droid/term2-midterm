@@ -17,9 +17,10 @@ copy .env.example .env   # then fill it in
 ```
 
 `.env` needs:
-- `GMAIL_USER` and `GMAIL_APP_PASSWORD`: a Gmail account with 2-step verification on and an
-  [app password](https://myaccount.google.com/apppasswords). Guests reply to this inbox.
 - `GEMINI_API_KEY`: reads the replies. `GEMINI_MODEL` is optional (default `gemini-3.6-flash`).
+- `GMAIL_USER` and `GMAIL_APP_PASSWORD` for real email: a Gmail account with 2-step verification
+  on and an [app password](https://myaccount.google.com/apppasswords). Guests reply to this inbox.
+  **Leave them empty for demo mode.**
 
 ## Run
 
@@ -27,16 +28,45 @@ copy .env.example .env   # then fill it in
 .venv\Scripts\python app.py
 ```
 
-Open http://localhost:5000, upload a roster (try `sample_roster.xlsx` after putting real
-inboxes in it: it has a 3-minute reminder gap and a 10-minute window). The page shows each
-guest's state live and the final report once the window closes. The laptop must stay on until then.
+Open http://localhost:5000, download the roster template or upload `sample_roster.xlsx`
+(8 guests, 2 VIPs, capacity 6, 3-minute reminder gap, 10-minute window).
+
+**Demo mode** (no Gmail in `.env`): nothing leaves the laptop. Every guest's inbox and the host's
+inbox are on the page, you can type a reply as any guest (Gemini reads it for real), and the
+`+5 / +30 / +60 / +120 min` buttons move the clock forward so reminders, the escalation and the
+final headcount happen in seconds. Demo data is in `demo.db`; delete it to start fresh.
+
+**Gmail mode**: real email, replies read every 30 s. The laptop must stay on until the window closes.
 
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 15 scenario tests, fake clock + fake inbox, no network
+.venv\Scripts\python test_all.py     # 16 tests: every rule on a fake clock + the web page end to end
 .venv\Scripts\python eval_parse.py   # 20 real-world replies against the live model (20/20 on 28 Nov 2026)
 ```
+
+A full demo run (sample roster, 6 replies typed in, including Hinglish and a "maybe" that was
+then clarified, clock skipped past close) produced exactly the expected 16 emails and this report:
+
+```
+G001 | ATTENDING | 2
+G002 | ATTENDING | 2
+G003 | WAITLISTED | 0
+G004 | NO_REPLY | 0
+G005 | NO_REPLY | 0
+G006 | DECLINED | 0
+G007 | DECLINED | 0
+G008 | ATTENDING | 1
+
+Total headcount (incl. plus-ones): 5
+Venue capacity: 6
+
+Dietary requirements:
+jain: 2
+vegetarian: 1
+```
+G004 is a silent VIP, so the host also got `[EV-01] ESCALATION [G004]`. G003's party of 2 didn't
+fit the 1 seat left, so she was waitlisted and told.
 
 ## Files
 
@@ -45,8 +75,8 @@ guest's state live and the final report once the window closes. The laptop must 
 | `roster.py` | reads the .xlsx, lists everything wrong with it |
 | `engine.py` | the whole RSVP loop: `tick()` runs every 30 s |
 | `parse.py` | Gemini reply reader, validated into a fixed shape |
-| `mail.py` | Gmail send (SMTP) and read (IMAP) |
-| `app.py` | upload page + starts the loop |
+| `mail.py` | Gmail send (SMTP) and read (IMAP), plus the demo mailbox |
+| `app.py` | upload page, demo inboxes, template download, runs the loop |
 
 ## Decisions the brief left open
 

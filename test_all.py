@@ -4,9 +4,8 @@ import json
 import os
 import tempfile
 
-import openpyxl
-
 import engine
+import roster
 from app import process_upload
 from roster import load
 
@@ -55,18 +54,10 @@ def email(n):
 
 
 def roster_file(n=4, vips=(), capacity=50, host=HOST, gap=30, window=120, drop=None, edit=None):
-    wb = openpyxl.Workbook()
-    gs = wb.active
-    gs.title = "Guests"
-    gs.append(["Guest ID", "Name", "Email", "VIP"])
-    for i in range(1, n + 1):
-        gs.append([f"G{i:03}", f"Guest {i}", email(i), "Yes" if i in vips else "No"])
-    es = wb.create_sheet("Event")
-    es.append(["Event ID", "Event Name", "Venue Capacity", "Host Email", "Reminder Gap (mins)",
-               "RSVP Window (mins)"])
-    es.append(["EV-01", "Client Dinner", capacity, host, gap, window])
+    wb = roster.workbook([[f"G{i:03}", f"Guest {i}", email(i), "Yes" if i in vips else "No"]
+                          for i in range(1, n + 1)], ["EV-01", "Client Dinner", capacity, host, gap, window])
     if edit:
-        edit(gs, es)
+        edit(wb["Guests"], wb["Event"])
     if drop:
         del wb[drop]
     f = io.BytesIO()
@@ -307,6 +298,35 @@ def test_restart_and_smtp_outage_never_duplicate():
     for n in (1, 2, 3):
         assert len(mail.to(email(n))) == 3, mail.to(email(n))  # invite + 2 reminders, no dupes
     assert len(mail.to(HOST)) == 1
+
+
+# ---------- the web page, end to end, in demo mode ----------
+
+def test_web_demo_end_to_end():
+    import app
+    from mail import DemoMail
+    path = os.path.join(tempfile.mkdtemp(), "demo.db")
+    app.configure(True, path, DemoMail(path, app.clock), fake_parse)
+    c = app.app.test_client()
+
+    tpl = c.get("/template.xlsx")
+    _, guests, errors, _ = load(io.BytesIO(tpl.data))
+    assert tpl.status_code == 200 and not errors and len(guests) == 2
+
+    page = c.post("/", data={"roster": (roster_file(host=None), "r.xlsx")}).get_data(as_text=True)
+    assert "No guest was emailed" in page and "no host email" in page
+
+    page = c.post("/", data={"roster": (roster_file(n=3, vips=(3,), capacity=2), "r.xlsx")}).get_data(as_text=True)
+    assert "EV-01 started" in page and page.count("You&#39;re invited") >= 3  # invites already in inboxes
+    for n, text in ((1, "will bring my wife, she's vegan"), (2, "maybe")):
+        c.post("/demo/reply", data={"addr": email(n), "event_id": "EV-01", "body": text,
+                                    "subject": "[EV-01] You're invited: Client Dinner"})
+    c.post("/demo/skip", data={"minutes": 120})
+    page = c.get("/").get_data(as_text=True)
+    assert "G001 | ATTENDING | 2" in page and "G002 | DECLINED | 0" in page and "G003 | NO_REPLY | 0" in page
+    host = [s for d, s, _, _ in app.CFG["mail"].mailbox(HOST)]
+    assert host == ["[EV-01] ESCALATION [G003]", "[EV-01] Final headcount"], host
+    assert [s for d, s, _, _ in app.CFG["mail"].mailbox(email(2))][-1] == "[EV-01] Please confirm: Client Dinner"
 
 
 if __name__ == "__main__":

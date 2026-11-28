@@ -120,9 +120,10 @@ Then one live run: a 6-guest roster pointed at our own inboxes, 10-min window.
 - [x] `mail.py` Gmail SMTP + IMAP (not run live yet: needs the Gmail account)
 - [x] `parse.py`: 20/20 on `eval_parse.py` against live Gemini (Hinglish, "+1", prompt injection, quoted replies)
 - [x] `engine.py` state machine, seating, report: 15 scenario tests pass (`test_all.py`)
-- [x] `app.py` upload page (smoke-tested with a fake mailbox)
+- [x] `app.py` upload page, template download, demo mode (on-page inboxes + clock skip)
+- [x] End-to-end web test (16 tests total) and a full browser demo run with live Gemini
 - [x] README
-- [ ] Live run: 6-guest roster to our own inboxes, 10-min window
+- [ ] Live Gmail run: needs a Gmail account + app password in `.env`
 
 ## Open questions (defaults used, change if wrong)
 

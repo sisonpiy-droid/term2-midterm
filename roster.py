@@ -26,6 +26,27 @@ EVENT_COLS = {
 }
 
 
+GUEST_HEADERS = ["Guest ID", "Name", "Email", "VIP"]
+EVENT_HEADERS = ["Event ID", "Event Name", "Venue Capacity", "Host Email", "Reminder Gap (mins)",
+                 "RSVP Window (mins)"]
+
+
+def workbook(guests, event):
+    """A roster workbook in the format load() reads. guests: rows of GUEST_HEADERS; event: one row."""
+    wb = openpyxl.Workbook()
+    gs = wb.active
+    gs.title = "Guests"
+    for row in [GUEST_HEADERS, *guests]:
+        gs.append(row)
+    es = wb.create_sheet("Event")
+    es.append(EVENT_HEADERS)
+    es.append(event)
+    for ws in (gs, es):
+        for col in "ABCDEF":
+            ws.column_dimensions[col].width = 22
+    return wb
+
+
 def _norm(v):
     return re.sub(r"[^a-z]", "", str(v or "").lower())
 

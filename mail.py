@@ -6,8 +6,43 @@ import imaplib
 import os
 import re
 import smtplib
+import sqlite3
 import time
+from contextlib import closing
 from email.message import EmailMessage
+
+
+class DemoMail:
+    """No real email: sent and received mail live in a table and show on the web page.
+    Used when GMAIL_USER is not set, so the whole flow can be tried in a browser."""
+
+    def __init__(self, path, clock=time.time):
+        self.path, self.clock = path, clock
+        self._run("CREATE TABLE IF NOT EXISTS demo_mail(id INTEGER PRIMARY KEY, dir TEXT, addr TEXT,"
+                  " subject TEXT, body TEXT, at REAL)")
+
+    def _run(self, sql, args=()):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            return db.execute(sql, args).fetchall()
+
+    def send(self, to, subject, body):
+        self._run("INSERT INTO demo_mail(dir,addr,subject,body,at) VALUES('out',?,?,?,?)",
+                  (to, subject, body, self.clock()))
+
+    def reply(self, sender, subject, body):
+        self._run("INSERT INTO demo_mail(dir,addr,subject,body,at) VALUES('in',?,?,?,?)",
+                  (sender.lower(), subject, body, self.clock()))
+
+    def fetch(self, after_uid):
+        rows = self._run("SELECT id, addr, subject, body, at FROM demo_mail WHERE dir='in' AND id>? "
+                         "ORDER BY id", (after_uid or 0,))
+        if after_uid is None:  # same contract as Gmail: first run skips what's already there
+            return [], max((r[0] for r in rows), default=0)
+        msgs = [{"msg_id": f"demo-{i}", "from": a, "subject": s, "body": b, "at": t} for i, a, s, b, t in rows]
+        return msgs, max((r[0] for r in rows), default=after_uid)
+
+    def mailbox(self, addr):
+        return self._run("SELECT dir, subject, body, at FROM demo_mail WHERE addr=? ORDER BY id", (addr,))
 
 
 class Gmail:
