@@ -172,11 +172,19 @@ def _cell(row, i):
 
 
 def _positive_int(v):
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
+    """120, 120.0, "120", "120 mins" -> 120. Anything else (0, -5, 2.5, "two hours") -> None."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(?:m|min|mins|minutes?|pax|seats|people)?\s*", str(v or ""), re.I)
+    if isinstance(v, bool) or not m:
         return None
+    f = float(m.group(1))
     return int(f) if f == int(f) and f > 0 else None
+
+
+def _email(v):
+    """'Asha <ASHA@x.com>' or 'mailto:asha@x.com ' -> 'asha@x.com'; otherwise the trimmed text."""
+    s = str(v or "").strip().lower()
+    m = re.search(r"[^\s<>:;,]+@[^\s<>;,]+\.[a-z]{2,}", s)
+    return m.group(0) if m else s
 
 
 def load(path_or_file):
@@ -205,8 +213,10 @@ def load(path_or_file):
                 errors.append(f"The Event sheet should have one row, it has {len(rows)}.")
             r = rows[0]
             event = {f: _cell(r, i) for f, i in cols.items()}
-            for f in ("event_id", "event_name", "host_email"):
+            for f in ("event_id", "event_name"):
                 event[f] = str(event[f] or "").strip()
+            event["host_email"] = _email(event["host_email"])
+            event["event_name"] = event["event_name"] or event["event_id"]
             if not event["event_id"]:
                 errors.append("The event has no event ID.")
             if not event["host_email"]:
@@ -221,8 +231,9 @@ def load(path_or_file):
                 event[f] = n
             if event["gap_min"] and event["window_min"]:
                 if event["window_min"] <= event["gap_min"]:
-                    errors.append("The RSVP window closes before the first reminder is due "
-                                  f"({event['window_min']} min window, {event['gap_min']} min gap).")
+                    warnings.append("The RSVP window closes before the first reminder is due "
+                                    f"({event['window_min']} min window, {event['gap_min']} min gap), "
+                                    "so no reminders will be sent.")
                 if event["window_min"] > 120:
                     warnings.append(f"The RSVP window is {event['window_min']} min; the owner expects "
                                     "the final headcount within 2 hours.")
@@ -236,7 +247,7 @@ def load(path_or_file):
             if all(g[f] in (None, "") for f in ("id", "name", "email")):
                 continue  # blank row (a VIP value alone, e.g. a pre-filled "No", is not a guest)
             gid = str(g["id"] or "").strip() or f"G{n - 1:03}"  # blank ID: number by row
-            email = str(g["email"] or "").strip().lower()
+            email = _email(g["email"])
             vip = _norm(g["vip"]) if not isinstance(g["vip"], bool) else str(g["vip"]).lower()
             label = f"{gid} (row {n})"
             if gid in ids:

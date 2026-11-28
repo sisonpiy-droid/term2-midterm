@@ -6,7 +6,6 @@ import imaplib
 import os
 import re
 import smtplib
-import sqlite3
 import time
 from contextlib import closing
 from email.message import EmailMessage
@@ -16,14 +15,14 @@ class DemoMail:
     """No real email: sent and received mail live in a table and show on the web page.
     Used when GMAIL_USER is not set, so the whole flow can be tried in a browser."""
 
-    def __init__(self, path, clock=time.time):
-        self.path, self.clock = path, clock
-        self._run("CREATE TABLE IF NOT EXISTS demo_mail(id INTEGER PRIMARY KEY, dir TEXT, addr TEXT,"
-                  " subject TEXT, body TEXT, at REAL)")
+    def __init__(self, connect, clock=time.time):
+        self.connect, self.clock = connect, clock  # connect: () -> engine DB connection (has demo_mail)
 
     def _run(self, sql, args=()):
-        with closing(sqlite3.connect(self.path)) as db, db:
-            return db.execute(sql, args).fetchall()
+        with closing(self.connect()) as db, db:
+            cur = db.execute(sql, args)
+            rows = cur.fetchall() if sql.lstrip().startswith("SELECT") else []
+            return [tuple(r[i] for i in range(len(r))) for r in rows]
 
     def send(self, to, subject, body):
         self._run("INSERT INTO demo_mail(dir,addr,subject,body,at) VALUES('out',?,?,?,?)",
@@ -48,15 +47,24 @@ class DemoMail:
 class Gmail:
     def __init__(self, user=None, password=None):
         self.user = user or os.environ["GMAIL_USER"]
-        self.password = password or os.environ["GMAIL_APP_PASSWORD"]
+        self.password = (password or os.environ["GMAIL_APP_PASSWORD"]).replace(" ", "")
+        self.smtp = None  # kept open between sends: 120 invites shouldn't mean 120 logins
 
     def send(self, to, subject, body):
         msg = EmailMessage()
-        msg["From"], msg["To"], msg["Subject"] = self.user, to, subject
+        msg["From"], msg["To"], msg["Subject"] = f"Basil & Brass Events <{self.user}>", to, subject
         msg.set_content(body)
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
-            s.login(self.user, self.password)
-            s.send_message(msg)
+        for attempt in (1, 2):
+            try:
+                if self.smtp is None:
+                    self.smtp = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30)
+                    self.smtp.login(self.user, self.password)
+                self.smtp.send_message(msg)
+                return
+            except (smtplib.SMTPException, OSError):
+                self.smtp = None  # stale or dropped connection: reconnect once
+                if attempt == 2:
+                    raise
 
     def fetch(self, after_uid):
         """Inbox messages with UID > after_uid -> ([{msg_id, from, subject, body, at}], last_uid).

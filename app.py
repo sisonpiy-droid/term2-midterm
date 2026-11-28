@@ -1,8 +1,11 @@
-"""Upload page + the background RSVP loop. Run: python app.py, open http://localhost:5000
+"""Upload page, JSON API and the RSVP loop. Same code locally and on Vercel.
 
-With GMAIL_USER/GMAIL_APP_PASSWORD in .env it sends real email. Without them it runs in demo
-mode: nothing leaves the laptop, every guest's inbox is on the page, you reply as any guest and
-can skip the clock ahead to see reminders and the final headcount.
+Local:  python app.py -> http://localhost:5000 (a background thread ticks every 20 s)
+Vercel: Flask app `app`; /api/tick keeps ticking for ~4 minutes, then calls itself again, for as
+        long as any event is open. Uploads and page views start it; a schedule restarts it.
+
+With GMAIL_USER/GMAIL_APP_PASSWORD it sends real email. Without them it runs in demo mode:
+nothing leaves the server, every inbox is on the page, and the clock can be skipped ahead.
 """
 import io
 import json
@@ -10,17 +13,24 @@ import os
 import threading
 import time
 import traceback
+import urllib.request
 from contextlib import closing
 
-from flask import Flask, abort, redirect, render_template_string, request, send_file
+from flask import Flask, abort, jsonify, redirect, render_template_string, request, send_file
 
 import engine
 import roster
 from mail import DemoMail, Gmail
 from parse import parse_reply
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+EVERY = 20         # seconds between ticks
+LOOP_BUDGET = 240  # seconds one /api/tick invocation keeps ticking (Vercel Hobby limit is 300)
+MAX_UPLOAD = 4 * 1024 * 1024  # Vercel rejects request bodies over 4.5 MB
 
-def load_env(path=".env"):
+
+def load_env(path=os.path.join(HERE, ".env")):
     if os.path.exists(path):
         for line in open(path, encoding="utf-8"):
             k, _, v = line.strip().partition("=")
@@ -28,8 +38,11 @@ def load_env(path=".env"):
                 os.environ.setdefault(k.strip(), v.strip().strip('"'))
 
 
-def process_upload(f, db, mail, now):
+def process_upload(f, db, mail, now, filename=""):
     """Validate and start an event. On any problem: tell the host, email no guest."""
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext and ext not in (".xlsx", ".xlsm"):
+        return None, [f"Please upload the Excel template as an .xlsx file (got a {ext} file)."], []
     event, guests, errors, warnings = roster.load(f)
     if not errors:
         try:
@@ -45,13 +58,34 @@ def process_upload(f, db, mail, now):
             try:
                 mail.send(host, f"[{eid}] Roster problem: nothing was sent", body)
             except Exception:
+                traceback.print_exc()
                 errors.append("We could not email the host about this either.")
     return event, errors, warnings
 
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
 CFG = {"offset": 0.0}  # db_path, mail, parse, demo; offset = demo clock skip in seconds
-LOCK = threading.Lock()  # one tick or upload at a time
+LOCK = threading.Lock()  # one tick or upload at a time within this process
+WAKE = threading.Event()  # local mode: wake the background loop now
+
+
+def configure(demo, db_path, mail, parse=parse_reply):
+    CFG.update(demo=demo, db_path=db_path, mail=mail, parse=parse, offset=0.0)
+
+
+def configure_from_env():
+    load_env()
+    demo = not (os.environ.get("GMAIL_USER") and os.environ.get("GMAIL_APP_PASSWORD"))
+    url = (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
+           or os.path.join("/tmp" if ON_VERCEL else HERE, "demo.db" if demo else "rsvp.db"))
+    configure(demo, url, DemoMail(lambda: engine.connect(url), clock) if demo else Gmail())
+
+
+@app.before_request
+def _setup():
+    if "db_path" not in CFG:
+        configure_from_env()
 
 
 def clock():
@@ -67,39 +101,89 @@ def tick():
         engine.tick(conn, CFG["mail"], CFG["parse"], clock())
 
 
-def loop(every):
+def loop():
+    """Local mode only."""
     while True:
         try:
             tick()
         except Exception:
             traceback.print_exc()  # e.g. Gmail down: every send is keyed, the next tick picks up
-        time.sleep(every)
+        WAKE.wait(3 if CFG["demo"] else EVERY)
+        WAKE.clear()
 
 
-def configure(demo, db_path, mail, parse=parse_reply):
-    CFG.update(demo=demo, db_path=db_path, mail=mail, parse=parse, offset=0.0)
+def kick(base):
+    """Vercel: start /api/tick in its own invocation and don't wait for it to finish."""
+    try:
+        urllib.request.urlopen(base.rstrip("/") + "/api/tick", timeout=3)
+    except Exception:
+        pass  # a timeout is expected: the loop is now running on its own
+
+
+def wake():
+    if ON_VERCEL:
+        kick(request.url_root)
+    else:
+        WAKE.set()
+
+
+def wants_json():
+    return (request.path.startswith("/api/") or request.args.get("format") == "json"
+            or request.accept_mimetypes.best == "application/json")
+
+
+def event_status(conn, eid):
+    ev = conn.execute("SELECT * FROM events WHERE event_id=?", (eid,)).fetchone()
+    if not ev:
+        return None
+    guests = conn.execute("SELECT * FROM guests WHERE event_id=? ORDER BY pos", (eid,)).fetchall()
+    sent = conn.execute("SELECT * FROM sent WHERE event_id=? ORDER BY at, key", (eid,)).fetchall()
+    return {
+        "event_id": eid, "name": ev["name"], "capacity": ev["capacity"], "host_email": ev["host_email"],
+        "status": "closed" if ev["closed"] else "collecting",
+        "closes_at": engine._clock(engine._close_at(ev)),
+        "guests": [{"guest_id": g["guest_id"], "name": g["name"], "vip": bool(g["vip"]), "state": g["state"],
+                    "plus_ones": g["plus_ones"], "dietary": json.loads(g["dietary"]),
+                    "reminders": g["reminders"], "final": g["final"], "seats": g["seats"]} for g in guests],
+        "final_headcount": next((s["body"] for s in sent if s["key"] == "host:final"), None),
+        "emails_sent": [{"to": s["to_addr"], "subject": s["subject"]} for s in sent],
+    }
+
+
+def upload_from_request():
+    f = next(iter(request.files.values()), None)
+    data, name = (f.read(), f.filename) if f else (request.get_data(), "")
+    if not data:
+        return None, ["No file received. Upload the guest list as an .xlsx file."], []
+    with LOCK, db() as conn:
+        event, errors, warnings = process_upload(io.BytesIO(data), conn, CFG["mail"], clock(), name)
+    if not errors:
+        if CFG["demo"]:
+            tick()  # demo inboxes fill at once
+        else:
+            wake()  # invitations go out from the loop
+    return event, errors, warnings
 
 
 @app.route("/", methods=["GET", "POST"])
 def index():
     errors, warnings, started = [], [], None
     if request.method == "POST":
-        f = request.files.get("roster")
-        if not f or not f.filename:
-            errors = ["Choose an .xlsx file first."]
-        else:
-            with LOCK, db() as conn:
-                event, errors, warnings = process_upload(io.BytesIO(f.read()), conn, CFG["mail"], clock())
-            if not errors:
-                started = event["event_id"]
-                tick()  # invitations go out now, not in 30 s
+        event, errors, warnings = upload_from_request()
+        started = None if errors else event["event_id"]
+        if wants_json():
+            return upload_json(event, errors, warnings)
+    elif ON_VERCEL:
+        with db() as conn:
+            if engine.open_events(conn):
+                kick(request.url_root)  # cheap: does nothing if a loop already holds the lease
     with db() as conn:
-        events = [dict(e) for e in conn.execute("SELECT * FROM events ORDER BY started_at DESC")]
+        events = [dict(e) for e in conn.execute("SELECT * FROM events ORDER BY started_at DESC LIMIT 20")]
         for e in events:
             e["closes"] = engine._clock(engine._close_at(e))
             e["guests"] = [{**g, "diet": ", ".join(json.loads(g["dietary"]))} for g in conn.execute(
                 "SELECT * FROM guests WHERE event_id=? ORDER BY pos", (e["event_id"],))]
-            e["sent"] = conn.execute("SELECT * FROM sent WHERE event_id=? ORDER BY at, rowid",
+            e["sent"] = conn.execute("SELECT * FROM sent WHERE event_id=? ORDER BY at, key",
                                      (e["event_id"],)).fetchall()
             e["report"] = next((s["body"] for s in e["sent"] if s["key"] == "host:final"), None)
             e["inbox"] = conn.execute("SELECT * FROM inbox WHERE event_id=? ORDER BY at",
@@ -115,7 +199,60 @@ def index():
     return render_template_string(
         PAGE, errors=errors, warnings=warnings, started=started, events=events, demo=CFG["demo"],
         now=engine._clock(clock()), offset=int(CFG["offset"] // 60), clock=engine._clock,
-        gemini=bool(os.environ.get("GEMINI_API_KEY")), sender=os.environ.get("GMAIL_USER"))
+        gemini=bool(os.environ.get("GEMINI_API_KEY")), sender=os.environ.get("GMAIL_USER")), \
+        (400 if errors else 200)
+
+
+def upload_json(event, errors, warnings):
+    if errors:
+        return jsonify(ok=False, event_id=(event or {}).get("event_id"), errors=errors,
+                       message="Not accepted. No guest was emailed."), 400
+    with db() as conn:
+        status = event_status(conn, event["event_id"])
+    return jsonify(ok=True, event_id=event["event_id"], warnings=warnings, guests=len(status["guests"]),
+                   closes_at=status["closes_at"], status_url=f"/api/events/{event['event_id']}",
+                   message="Accepted. Invitations are going out."), 201
+
+
+@app.post("/api/upload")
+def api_upload():
+    return upload_json(*upload_from_request())
+
+
+@app.get("/api/events/<eid>")
+def api_event(eid):
+    with db() as conn:
+        status = event_status(conn, eid)
+    return (jsonify(status), 200) if status else (jsonify(ok=False, error=f"No event {eid}."), 404)
+
+
+@app.route("/api/tick", methods=["GET", "POST"])
+def api_tick():
+    """Tick for up to LOOP_BUDGET seconds, then hand over to a fresh invocation if work remains."""
+    start = time.time()
+    with db() as conn:
+        if not engine.open_events(conn):
+            return jsonify(ok=True, ticks=0, note="no open events")
+        if not engine.take_lease(conn, start, LOOP_BUDGET + 40):
+            return jsonify(ok=True, ticks=0, note="a loop is already running")
+    ticks, more = 0, True
+    try:
+        while more and time.time() - start < LOOP_BUDGET:
+            try:
+                tick()
+            except Exception:
+                traceback.print_exc()
+            ticks += 1
+            with db() as conn:
+                more = bool(engine.open_events(conn))
+            if more:
+                time.sleep(EVERY)
+    finally:
+        with db() as conn:
+            engine.release_lease(conn)
+    if more and ON_VERCEL:
+        kick(request.url_root)
+    return jsonify(ok=True, ticks=ticks, open_events=more)
 
 
 @app.post("/demo/reply")
@@ -124,18 +261,20 @@ def demo_reply():
         abort(404)
     body = request.form.get("body", "").strip()
     if body:
-        CFG["mail"].reply(request.form["addr"], "Re: " + request.form["subject"], body)
+        CFG["mail"].reply(request.form["addr"], "Re: " + request.form.get("subject", ""), body)
         tick()
-    return redirect(f"/#{request.form['event_id']}")
+    return redirect(f"/#{request.form.get('event_id', '')}")
 
 
 @app.post("/demo/skip")
 def demo_skip():
     if not CFG["demo"]:
         abort(404)
-    step = 60 * min(max(int(request.form.get("minutes", 5)), 1), 240)
-    # ponytail: jumps in 1-minute steps so reminders land on time; fine for <=240 min
-    for _ in range(step // 60):
+    try:
+        minutes = min(max(int(request.form.get("minutes", 5)), 1), 240)
+    except ValueError:
+        minutes = 5
+    for _ in range(minutes):  # 1-minute steps so reminders land on time
         CFG["offset"] += 60
         tick()
     return redirect("/")
@@ -147,6 +286,21 @@ def template():
     roster.workbook().save(f)
     f.seek(0)
     return send_file(f, as_attachment=True, download_name="basil_brass_guest_list.xlsx")
+
+
+@app.errorhandler(413)
+def too_big(_):
+    msg = "That file is too large. The guest list should be an .xlsx under 4 MB."
+    return (jsonify(ok=False, errors=[msg]), 413) if wants_json() else (msg, 413)
+
+
+@app.errorhandler(Exception)
+def crashed(e):
+    if hasattr(e, "code") and hasattr(e, "description"):  # 404, 405...: Flask's own response
+        return e
+    traceback.print_exc()
+    msg = "Something went wrong on our side. Nothing was lost; please try again."
+    return (jsonify(ok=False, errors=[msg]), 500) if wants_json() else (msg, 500)
 
 
 PAGE = """<!doctype html><html lang=en><meta charset=utf-8>
@@ -222,11 +376,8 @@ below and you can reply as them. Add <code>GMAIL_USER</code> and <code>GMAIL_APP
 
 
 if __name__ == "__main__":
-    here = os.path.dirname(os.path.abspath(__file__))
-    load_env(os.path.join(here, ".env"))
-    demo = not (os.environ.get("GMAIL_USER") and os.environ.get("GMAIL_APP_PASSWORD"))
-    path = os.environ.get("DB_PATH", os.path.join(here, "demo.db" if demo else "rsvp.db"))
-    configure(demo, path, DemoMail(path, clock) if demo else Gmail())
-    threading.Thread(target=loop, args=(3 if demo else 30,), daemon=True).start()
-    print(f"{'DEMO mode (no real email)' if demo else 'Gmail mode'}: http://localhost:{os.environ.get('PORT', 5000)}")
+    configure_from_env()
+    threading.Thread(target=loop, daemon=True).start()
+    print(f"{'DEMO mode (no real email)' if CFG['demo'] else 'Gmail mode'}, database "
+          f"{CFG['db_path'].split('@')[-1]}: http://localhost:{os.environ.get('PORT', 5000)}")
     app.run(port=int(os.environ.get("PORT", 5000)), threaded=True)

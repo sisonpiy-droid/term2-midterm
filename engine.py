@@ -1,45 +1,97 @@
 """The RSVP loop: invites, replies, reminders, clarifications, seating, host reports.
 
-tick() is the whole system. app.py calls it every 30 s with a clock value, a mailbox and a
+tick() is the whole system. app.py calls it every 20 s with a clock value, a mailbox and a
 reply parser, so tests can run a 2-hour event in milliseconds with fakes.
 """
 import json
 import sqlite3
-import time
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 
 MAX_REMINDERS = 2
+IST = timezone(timedelta(hours=5, minutes=30))  # Basil & Brass is in Pune; servers run on UTC
 
+# SQL here runs on both SQLite (local) and Postgres (Vercel): DOUBLE PRECISION, ON CONFLICT, no rowid.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events(event_id TEXT PRIMARY KEY, name TEXT, capacity INT,
-  host_email TEXT, gap_min INT, window_min INT, started_at REAL, closed INT DEFAULT 0);
+  host_email TEXT, gap_min INT, window_min INT, started_at DOUBLE PRECISION, closed INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS guests(event_id TEXT, guest_id TEXT, pos INT, name TEXT, email TEXT,
   vip INT, state TEXT DEFAULT 'NEW', no_contact INT DEFAULT 0, reminders INT DEFAULT 0,
-  last_sent REAL, clarified INT DEFAULT 0, plus_ones INT DEFAULT 0, dietary TEXT DEFAULT '[]',
-  yes_at REAL, final TEXT, seats INT DEFAULT 0, PRIMARY KEY(event_id, guest_id));
+  last_sent DOUBLE PRECISION, clarified INT DEFAULT 0, plus_ones INT DEFAULT 0, dietary TEXT DEFAULT '[]',
+  yes_at DOUBLE PRECISION, final TEXT, seats INT DEFAULT 0, PRIMARY KEY(event_id, guest_id));
 CREATE TABLE IF NOT EXISTS sent(event_id TEXT, key TEXT, to_addr TEXT, subject TEXT, body TEXT,
-  at REAL, PRIMARY KEY(event_id, key));
-CREATE TABLE IF NOT EXISTS inbox(msg_id TEXT PRIMARY KEY, event_id TEXT, guest_id TEXT, at REAL,
-  sender TEXT, subject TEXT, body TEXT, parsed TEXT, note TEXT);
+  at DOUBLE PRECISION, PRIMARY KEY(event_id, key));
+CREATE TABLE IF NOT EXISTS inbox(msg_id TEXT PRIMARY KEY, event_id TEXT, guest_id TEXT,
+  at DOUBLE PRECISION, sender TEXT, subject TEXT, body TEXT, parsed TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS demo_mail(id INTEGER PRIMARY KEY, dir TEXT, addr TEXT, subject TEXT,
+  body TEXT, at DOUBLE PRECISION)
 """
 # Guest states: NEW (invite not sent yet), INVITED (waiting), WANTS_SEAT, DECLINED,
 # OPTED_OUT, CLARIFYING (one clarifying email sent), UNCLEAR (still unclear after it).
 # no_contact=1 once a guest declines or asks to be left alone; it is never cleared.
 
 
-def connect(path="rsvp.db"):
-    db = sqlite3.connect(path, check_same_thread=False)
+class Row(dict):
+    """Postgres row that reads like sqlite3.Row: row["col"] and row[0]."""
+    def __getitem__(self, k):
+        return tuple(self.values())[k] if isinstance(k, int) else super().__getitem__(k)
+
+
+class Postgres:
+    """Just enough of the sqlite3 connection API for this app, on psycopg."""
+
+    def __init__(self, url):
+        import psycopg
+        self.c = psycopg.connect(url, autocommit=True, row_factory=lambda cur: (
+            lambda values: Row(zip([d.name for d in cur.description], values))))
+        self.tx = []
+
+    def execute(self, sql, args=()):
+        return self.c.execute(sql.replace("?", "%s"), args)
+
+    def executemany(self, sql, rows):
+        with self.c.cursor() as cur:
+            cur.executemany(sql.replace("?", "%s"), rows)
+
+    def __enter__(self):
+        self.tx.append(self.c.transaction())
+        self.tx[-1].__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.tx.pop().__exit__(*exc)
+
+    def close(self):
+        self.c.close()
+
+
+def connect(url="rsvp.db"):
+    """A postgres:// URL (Vercel) or a SQLite file path (local, tests)."""
+    if url.startswith(("postgres://", "postgresql://")):
+        db = Postgres(url)
+        for stmt in SCHEMA.replace("id INTEGER PRIMARY KEY", "id SERIAL PRIMARY KEY").split(";"):
+            db.execute(stmt)
+        return db
+    db = sqlite3.connect(url, check_same_thread=False, timeout=30)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
     return db
 
 
 def start_event(db, event, guests, now):
-    """Store a validated roster. Invites go out on the next tick."""
-    if db.execute("SELECT 1 FROM events WHERE event_id=?", (event["event_id"],)).fetchone():
-        raise ValueError(f"Event {event['event_id']} was already uploaded.")
+    """Store a validated roster. Invites go out on the next tick.
+    The same event ID can be uploaded again once its earlier run has closed (e.g. a re-test)."""
+    eid = event["event_id"]
+    old = db.execute("SELECT * FROM events WHERE event_id=?", (eid,)).fetchone()
+    if old and not old["closed"]:
+        raise ValueError(f"Event {eid} is already collecting RSVPs until {_clock(_close_at(old))}. "
+                         "Use a new event ID, or wait for it to close.")
     with db:
+        if old:  # archive the finished run under a new ID so replies and reports never mix
+            archived = f"{eid}~{int(old['started_at'])}"
+            for table in ("events", "guests", "sent", "inbox"):
+                db.execute(f"UPDATE {table} SET event_id=? WHERE event_id=?", (archived, eid))
         db.execute("INSERT INTO events(event_id,name,capacity,host_email,gap_min,window_min,started_at)"
                    " VALUES(?,?,?,?,?,?,?)", (event["event_id"], event["event_name"], event["capacity"],
                    event["host_email"].lower(), event["gap_min"], event["window_min"], now))
@@ -53,7 +105,7 @@ def _close_at(ev):
 
 
 def _clock(ts):
-    return time.strftime("%I:%M %p", time.localtime(ts)).lstrip("0")
+    return datetime.fromtimestamp(ts, IST).strftime("%I:%M %p IST").lstrip("0")
 
 
 def _send(db, mail, ev, key, to, subject, body, now):
@@ -64,7 +116,7 @@ def _send(db, mail, ev, key, to, subject, body, now):
         raise ValueError(f"Refusing to email {to}: not a guest or the host of {ev['event_id']}.")
     subject = f"[{ev['event_id']}] {subject}"
     with db:
-        cur = db.execute("INSERT OR IGNORE INTO sent VALUES(?,?,?,?,?,?)",
+        cur = db.execute("INSERT INTO sent VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
                          (ev["event_id"], key, to, subject, body, now))
     if cur.rowcount == 0:
         return False  # already sent before (e.g. the worker restarted)
@@ -246,13 +298,34 @@ def close_event(db, mail, ev, now):
         db.execute("UPDATE events SET closed=1 WHERE event_id=?", (eid,))
 
 
+def open_events(db):
+    return db.execute("SELECT COUNT(*) FROM events WHERE closed=0").fetchone()[0]
+
+
+def take_lease(db, now, seconds):
+    """Only one ticking loop at a time (Vercel can start several). True if we got it."""
+    with db:
+        db.execute("INSERT INTO meta VALUES('lease', '0') ON CONFLICT(k) DO NOTHING")
+        cur = db.execute("UPDATE meta SET v=? WHERE k='lease' AND CAST(v AS DOUBLE PRECISION) < ?",
+                         (str(now + seconds), now))
+    return cur.rowcount == 1
+
+
+def release_lease(db):
+    with db:
+        db.execute("UPDATE meta SET v='0' WHERE k='lease'")
+
+
 def tick(db, mail, parse, now):
+    if not open_events(db):
+        return  # nothing to chase: don't even log in to the inbox
     row = db.execute("SELECT v FROM meta WHERE k='last_uid'").fetchone()
     msgs, last = mail.fetch(int(row[0]) if row else None)
     for msg in sorted(msgs, key=lambda m: m["at"]):
         handle_reply(db, mail, parse, msg, now)
     with db:
-        db.execute("INSERT OR REPLACE INTO meta VALUES('last_uid', ?)", (str(last),))
+        db.execute("INSERT INTO meta VALUES('last_uid', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                   (str(last),))
     for ev in db.execute("SELECT * FROM events WHERE closed=0").fetchall():
         if now >= _close_at(ev):
             close_event(db, mail, ev, now)

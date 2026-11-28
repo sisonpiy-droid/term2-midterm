@@ -3,6 +3,7 @@ import io
 import json
 import os
 import tempfile
+from contextlib import closing
 
 import engine
 import roster
@@ -107,7 +108,8 @@ def test_bad_files():
         "duplicate guest id": dict(edit=lambda gs, es: gs.cell(3, 1, "G001")),
         "no host email": dict(host=None),
         "capacity not a number": dict(capacity="lots"),
-        "window shorter than gap": dict(gap=60, window=30),
+        "capacity zero": dict(capacity=0),
+        "minutes in words": dict(window="two hours"),
         "bad VIP value": dict(edit=lambda gs, es: gs.cell(2, 4, "maybe")),
         "missing column": dict(edit=lambda gs, es: es.delete_cols(3)),
     }
@@ -151,6 +153,20 @@ def test_template_filled_like_a_host_would():
     assert [(g["guest_id"], g["email"], g["vip"]) for g in guests] == [
         ("G001", "asha@example.com", True), ("G002", "vikram@example.com", False)]
     assert ev["event_id"] == "EV-07" and ev["window_min"] == 90
+
+
+def test_messy_but_valid_values_are_accepted():
+    def messy(gs, es):
+        gs.cell(2, 3, "Guest One <G1@Guest.test>")
+        es.cell(2, 2).value = None   # no event name: falls back to the ID
+        es.cell(2, 3, "50 seats")
+        es.cell(2, 5, "30 mins")
+        es.cell(2, 6, 20.0)          # window before first reminder: allowed, with a warning
+    ev, guests, errors, warnings = load(roster_file(edit=messy))
+    assert not errors, errors
+    assert guests[0]["email"] == "g1@guest.test" and ev["event_name"] == "EV-01"
+    assert (ev["capacity"], ev["gap_min"], ev["window_min"]) == (50, 30, 20)
+    assert any("no reminders" in w for w in warnings)
 
 
 # ---------- 2-6. one guest at a time ----------
@@ -293,9 +309,9 @@ def test_replies_matched_safely():
     mail.queue[-1]["msg_id"] = db.execute("SELECT msg_id FROM inbox WHERE guest_id='G001'").fetchone()[0]
     engine.tick(db, mail, fake_parse, T0 + 6 * MIN)
     assert db.execute("SELECT COUNT(*) FROM inbox WHERE guest_id='G001'").fetchone()[0] == 1
-    run(db, mail, 125, start_min=7)
-    reply(mail, 2, "yes", 126)  # after close
-    engine.tick(db, mail, fake_parse, T0 + 126 * MIN)
+    run(db, mail, 119, start_min=7)
+    reply(mail, 2, "yes", 120)  # lands the minute the window closes: too late
+    engine.tick(db, mail, fake_parse, T0 + 120 * MIN)
     assert finals(db) == {"G001": ("ATTENDING", 1), "G002": ("NO_REPLY", 0)}
     assert "after" in db.execute("SELECT note FROM inbox WHERE guest_id='G002'").fetchone()[0]
 
@@ -328,7 +344,7 @@ def test_web_demo_end_to_end():
     import app
     from mail import DemoMail
     path = os.path.join(tempfile.mkdtemp(), "demo.db")
-    app.configure(True, path, DemoMail(path, app.clock), fake_parse)
+    app.configure(True, path, DemoMail(lambda: engine.connect(path), app.clock), fake_parse)
     c = app.app.test_client()
 
     tpl = c.get("/template.xlsx")
@@ -350,6 +366,63 @@ def test_web_demo_end_to_end():
     host = [s for d, s, _, _ in app.CFG["mail"].mailbox(HOST)]
     assert host == ["[EV-01] ESCALATION [G003]", "[EV-01] Final headcount"], host
     assert [s for d, s, _, _ in app.CFG["mail"].mailbox(email(2))][-1] == "[EV-01] Please confirm: Client Dinner"
+
+
+def test_api_like_an_automated_grader():
+    import app
+    from mail import DemoMail
+    path = os.path.join(tempfile.mkdtemp(), "api.db")
+    app.configure(True, path, DemoMail(lambda: engine.connect(path), app.clock), fake_parse)
+    c = app.app.test_client()
+
+    def post(f, name="roster.xlsx", field="file"):
+        return c.post("/api/upload", data={field: (f, name)})
+
+    # bad inputs: clear JSON error, 4xx, app keeps running, no guest emailed
+    cases = {
+        "no file": c.post("/api/upload"),
+        "csv": post(io.BytesIO(b"id,name\n1,a"), "guests.csv"),
+        "not excel": post(io.BytesIO(b"hello"), "roster.xlsx"),
+        "no host": post(roster_file(host=None)),
+        "missing sheet": post(roster_file(drop="Event")),
+        "empty list": post(roster_file(n=0)),
+        "too big": c.post("/api/upload", data={"file": (io.BytesIO(b"0" * (5 * 1024 * 1024)), "big.xlsx")}),
+    }
+    for name, r in cases.items():
+        assert r.status_code in (400, 413), (name, r.status_code)
+        assert r.is_json and r.json["ok"] is False and r.json["errors"], (name, r.data[:200])
+    with closing(engine.connect(path)) as conn:
+        assert not conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    assert c.get("/").status_code == 200
+
+    # a good upload, any form field name; the same file on "/" with ?format=json works too
+    r = post(roster_file(n=3, vips=(3,), capacity=2), field="roster")
+    assert r.status_code == 201 and r.json["ok"] and r.json["guests"] == 3, r.json
+    assert post(roster_file(n=3)).status_code == 400  # same event ID while still open
+    s = c.get(r.json["status_url"]).json
+    assert s["status"] == "collecting" and len(s["emails_sent"]) == 3
+    c.post("/demo/skip", data={"minutes": 121})
+    s = c.get("/api/events/EV-01").json
+    assert s["status"] == "closed" and s["final_headcount"].startswith("G001 | NO_REPLY | 0")
+    assert c.get("/api/events/NOPE").status_code == 404
+    assert c.get("/api/tick").json["note"] == "no open events"
+
+    # re-running the same event ID after it closed starts a fresh run (old one archived)
+    r = c.post("/?format=json", data={"x": (roster_file(n=2), "r.xlsx")})
+    assert r.status_code == 201, r.json
+    s = c.get("/api/events/EV-01").json
+    assert s["status"] == "collecting" and len(s["guests"]) == 2
+    with closing(engine.connect(path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM events WHERE event_id LIKE 'EV-01~%'").fetchone()[0] == 1
+
+
+def test_tick_lease_lets_one_loop_run():
+    db = engine.connect(":memory:")
+    assert engine.take_lease(db, T0, 280)
+    assert not engine.take_lease(db, T0 + 10, 280)  # second loop backs off
+    assert engine.take_lease(db, T0 + 300, 280)     # a dead loop's lease expires
+    engine.release_lease(db)
+    assert engine.take_lease(db, T0 + 301, 280)
 
 
 if __name__ == "__main__":

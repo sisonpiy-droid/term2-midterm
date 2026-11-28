@@ -1,58 +1,82 @@
 # Basil & Brass: RSVP headcount agent
 
-Term 2 mid-term build (AI with Mihirr Sose). Brief: [brief.pdf](brief.pdf). Design: [PLAN.md](PLAN.md).
+Term 2 mid-term build (AI with Mihirr Sose). Design notes: [PLAN.md](PLAN.md).
 
 The host uploads one event's Excel roster. The system emails every guest, reads their
 free-text replies with Gemini, sends up to 2 reminders, asks once when a reply is unclear,
 seats people up to venue capacity (VIPs first, then reply order, the rest waitlisted and told), and
 when the RSVP window closes emails the host `[EV-xx] Final headcount`, plus
-`[EV-xx] ESCALATION [Gxxx]` for each VIP who never replied. It only emails guests and the host.
+`[EV-xx] ESCALATION [Gxxx]` for each VIP who never replied. It only emails guests and the host,
+never the caterer.
 
-## Setup
+## Use it
+
+1. Open the app and click **Download the roster template**.
+2. Fill in the **Guests** and **Event** sheets (the *Start here* sheet explains each field).
+3. Upload it. If anything is wrong, the page lists every problem, the host is emailed the list,
+   and no guest is contacted. Otherwise invitations go out straight away.
+4. The page shows each guest's state live. When the window closes, the host gets the final
+   headcount by email and it also appears on the page.
+
+### For scripts (JSON API)
+
+| Request | Response |
+|---|---|
+| `POST /api/upload` with the .xlsx as multipart form data (any field name) or as the raw body | `201 {"ok": true, "event_id", "guests", "closes_at", "status_url"}`, or `400 {"ok": false, "errors": [...]}` |
+| `POST /` with the file | the same page a person sees, with `400` on errors; add `?format=json` (or `Accept: application/json`) for the JSON above |
+| `GET /api/events/<event_id>` | status, every guest's state and final result, `final_headcount` text, emails sent |
+| `GET /template.xlsx` | the blank roster template |
+| `GET /api/tick` | runs the RSVP loop (used internally; safe to call) |
+
+Files that aren't `.xlsx`, are over 4 MB, are missing a sheet, or have an empty guest list, a guest
+without an email, or no host email all get a clear error. The app keeps running.
+
+## The roster template
+
+`roster_template.xlsx` (also downloadable from the app) opens on a *Start here* sheet. In Excel it has:
+- a Yes/No dropdown for VIP
+- warnings when an email has no @, or a capacity or minute value isn't a whole number
+- red highlights for a repeated email, or a name with no email
+- hints that pop up when you click a cell, a frozen header row, and the Event row shaded yellow
+
+Guest IDs can be left blank: guests are numbered G001, G002… by row. Values like `120 mins`,
+`50 seats` and `Asha <asha@x.com>` are understood.
+
+## How it runs on Vercel
+
+A Vercel function can't stay up for 2 hours, and on the Hobby plan schedules run at most every
+15 minutes. So `/api/tick` checks the inbox and sends what's due every 20 seconds for about
+4 minutes, then calls itself again. It keeps going while any event is open and stops when none
+are. Uploads and page views start it. A 15-minute schedule (`vercel.json`) restarts it if it ever
+stops. A database lease makes sure only one loop runs at a time, and every email is recorded
+before it's sent, so overlaps and restarts never send anything twice.
+
+State lives in Postgres (`DATABASE_URL`) on Vercel and in SQLite locally.
+
+Vercel environment variables: `DATABASE_URL`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `GEMINI_API_KEY`.
+Without the Gmail pair the app runs in demo mode (below).
+
+## Run locally
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-copy .env.example .env   # then fill it in
-```
-
-`.env` needs:
-- `GEMINI_API_KEY`: reads the replies. `GEMINI_MODEL` is optional (default `gemini-3.6-flash`).
-- `GMAIL_USER` and `GMAIL_APP_PASSWORD` for real email: a Gmail account with 2-step verification
-  on and an [app password](https://myaccount.google.com/apppasswords). Guests reply to this inbox.
-  **Leave them empty for demo mode.**
-
-## Run
-
-```powershell
+copy .env.example .env   # add GEMINI_API_KEY; Gmail is optional
 .venv\Scripts\python app.py
 ```
 
-Open http://localhost:5000, download the roster template or upload `sample_roster.xlsx`
-(8 guests, 2 VIPs, capacity 6, 3-minute reminder gap, 10-minute window).
+Open http://localhost:5000 and upload `sample_roster.xlsx` (8 guests, 2 VIPs, capacity 6,
+3-minute reminder gap, 10-minute window).
 
-**The roster template** (`roster_template.xlsx`, also on the page) opens on a *Start here* sheet
-explaining every field with an example. In Excel it has:
-- a Yes/No dropdown for VIP
-- warnings when an email has no @, or when a capacity or minute value isn't a whole number
-- red highlights for a repeated email, or a name with no email
-- hints that pop up when you click a cell
-- a frozen header row
-- the Event row to fill shaded yellow
-
-Guest IDs can be left blank: guests are numbered G001, G002… by row.
-
-**Demo mode** (no Gmail in `.env`): nothing leaves the laptop. Every guest's inbox and the host's
-inbox are on the page, you can type a reply as any guest (Gemini reads it for real), and the
-`+5 / +30 / +60 / +120 min` buttons move the clock forward so reminders, the escalation and the
-final headcount happen in seconds. Demo data is in `demo.db`; delete it to start fresh.
-
-**Gmail mode**: real email, replies read every 30 s. The laptop must stay on until the window closes.
+**Demo mode** (no Gmail in `.env`): nothing is sent. Every guest's and the host's inbox is on the
+page, you can type a reply as any guest (Gemini reads it for real), and the `+5 / +30 / +60 /
++120 min` buttons move the clock forward so reminders, the escalation and the final headcount
+happen in seconds. Delete `demo.db` to start fresh.
 
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 16 tests: every rule on a fake clock + the web page end to end
+.venv\Scripts\python test_all.py     # 20 tests: every rule on a fake clock, bad inputs, the web page and API
 .venv\Scripts\python eval_parse.py   # 20 real-world replies against the live model (20/20 on 28 Nov 2026)
 ```
 
@@ -83,11 +107,12 @@ fit the 1 seat left, so she was waitlisted and told.
 
 | File | Does |
 |---|---|
-| `roster.py` | reads the .xlsx, lists everything wrong with it |
-| `engine.py` | the whole RSVP loop: `tick()` runs every 30 s |
+| `roster.py` | reads the .xlsx and lists everything wrong with it; builds the template |
+| `engine.py` | the whole RSVP loop (`tick()`), seating, the report; SQLite or Postgres |
 | `parse.py` | Gemini reply reader, validated into a fixed shape |
 | `mail.py` | Gmail send (SMTP) and read (IMAP), plus the demo mailbox |
-| `app.py` | upload page, demo inboxes, template download, runs the loop |
+| `app.py` | the page, the JSON API, the self-restarting loop |
+| `vercel.json` | the 15-minute schedule that restarts the loop if it stops |
 
 ## Decisions the brief left open
 
@@ -98,13 +123,15 @@ fit the 1 seat left, so she was waitlisted and told.
 - A later clear reply overrides an earlier one. A vague follow-up ("thanks!") doesn't undo a clear one.
 - Reply order is the time of the guest's first clear yes.
 - Replies after the window closes are logged and ignored.
+- Uploading an event ID that is still collecting RSVPs is refused. Once it has closed, the same
+  ID can be uploaded again as a fresh run (the old run is kept, archived).
+- A window shorter than the reminder gap is allowed, with a warning that no reminders will go out.
+- Times in emails are shown in IST.
 
 ## Known limits
 
-- The official template wasn't available: the loader accepts common header spellings
-  ("Guest ID", "Email", "VIP", "Venue Capacity", "Host Email", "Reminder Gap (mins)",
-  "RSVP Window (mins)"…). Check it against the real template.
-- One process on one machine. If it crashes between logging an email and Gmail accepting it,
-  that one email is lost rather than sent twice.
-- The upload page has no login: run it locally only.
-- Gmail allows about 500 emails a day, enough for one or two events at a time.
+- The loader accepts common header spellings ("Guest ID", "Email", "VIP", "Venue Capacity",
+  "Host Email", "Reminder Gap (mins)", "RSVP Window (mins)"…). Check it against the official template.
+- If the app stops between recording an email and Gmail accepting it, that one email is lost
+  rather than sent twice.
+- Gmail allows about 500 emails a day, enough for a few events of 120 guests.

@@ -123,7 +123,12 @@ Then one live run: a 6-guest roster pointed at our own inboxes, 10-min window.
 - [x] `app.py` upload page, template download, demo mode (on-page inboxes + clock skip)
 - [x] End-to-end web test (16 tests total) and a full browser demo run with live Gemini
 - [x] README
-- [ ] Live Gmail run: needs a Gmail account + app password in `.env`
+- [x] Rubric pass (28 Nov): Vercel-ready (Postgres, self-restarting `/api/tick` loop, 15-min backup
+      schedule), JSON upload API, friendly errors instead of crashes, re-runnable event IDs, IST times,
+      lenient value parsing, demo video script. 20 tests.
+- [ ] Postgres path tested against the real database (needs it created)
+- [ ] Deploy to Vercel, make the repo public
+- [ ] Live Gmail run: needs a Gmail account + app password
 
 ## Open questions (defaults used, change if wrong)
 
