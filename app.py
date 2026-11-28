@@ -285,7 +285,8 @@ def template():
     f = io.BytesIO()
     roster.workbook().save(f)
     f.seek(0)
-    return send_file(f, as_attachment=True, download_name="basil_brass_guest_list.xlsx")
+    return send_file(f, as_attachment=True, download_name="basil_brass_guest_list.xlsx",
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @app.errorhandler(413)
