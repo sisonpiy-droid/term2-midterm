@@ -24,8 +24,8 @@ email for each VIP who never replied. It only ever emails guests and the host. N
 | Understand replies | Gemini (key already in jarvis `.env`), JSON output | free tier is enough for ~120 replies/event |
 | Timers | one worker loop, ticks every 30 s | all timings are minutes, window is ≤ 2 h |
 
-Files: `app.py` (upload page), `worker.py` (the loop), `roster.py` (load + validate),
-`parse.py` (LLM reply reader), `seating.py` (capacity + report), `mail.py`, `test_*.py`.
+Files: `app.py` (upload page), `engine.py` (the loop, seating, report), `roster.py` (load + validate),
+`parse.py` (LLM reply reader), `mail.py`, `test_all.py`, `eval_parse.py`.
 
 ## Roster checks (before anything is sent)
 
@@ -88,7 +88,7 @@ Every subject starts with `[EV-xx]` (guest emails too, so threads group).
 ## Safety rails
 
 - Outbound allow-list: a send fails unless the address is a guest on this roster or the host.
-- Every send is written to SQLite first. A restarted worker never re-sends.
+- Every send is written to SQLite first (removed again if Gmail refuses it, so it retries). A restarted worker never re-sends.
 - Guest replies are untrusted text: the LLM only fills a fixed JSON shape
   (`intent`, `plus_ones`, `dietary[]`, `confidence`); out-of-range values (plus-ones > 5,
   negative, low confidence) are treated as unclear, so they get the clarifying email.
@@ -114,21 +114,21 @@ One scenario test per rule in the brief:
 
 Then one live run: a 6-guest roster pointed at our own inboxes, 10-min window.
 
-## Build order
+## Status (28 Nov 2026)
 
-1. `roster.py` + checks + test 1 (uses the real template)
-2. `mail.py` (send + poll) against one test inbox
-3. `parse.py` + a table of 20 real-sounding replies ("will bring my wife", "maybe, let me check", Hinglish, "+2", "not this time")
-4. `worker.py` state machine + tests 2–5, 8–10 on the fake clock
-5. `seating.py` + report + tests 6–7
-6. `app.py` upload page, then the live run
-7. README: setup, how to run, design decisions, known limits
+- [x] `roster.py` + every check (test 1). Header names guessed: verify against the real template
+- [x] `mail.py` Gmail SMTP + IMAP (not run live yet: needs the Gmail account)
+- [x] `parse.py`: 20/20 on `eval_parse.py` against live Gemini (Hinglish, "+1", prompt injection, quoted replies)
+- [x] `engine.py` state machine, seating, report: 15 scenario tests pass (`test_all.py`)
+- [x] `app.py` upload page (smoke-tested with a fake mailbox)
+- [x] README
+- [ ] Live run: 6-guest roster to our own inboxes, 10-min window
 
-## Open questions (defaults in brackets, change if wrong)
+## Open questions (defaults used, change if wrong)
 
-1. The Excel template wasn't in Downloads: need it before step 1.
-2. Sending inbox: a fresh Gmail account with an app password? [yes]
-3. Where it runs for the demo: laptop or hosted (Render/Railway)? [laptop]
-4. Opt-out guest who also said yes: seat them but send nothing, including the waitlist note? [yes]
-5. "Still unclear" guest shows in the report as `DECLINED` or `NO_REPLY`? [DECLINED]
+1. The official Excel template: loader accepts common header spellings until we see it.
+2. Sending inbox: a fresh Gmail account with an app password. [used]
+3. Demo runs on the laptop. [used]
+4. Opt-out guest who also said yes: seated but sent nothing, waitlist note included. [used]
+5. "Still unclear" guest shows as `DECLINED`. [used]
 6. Submission format and deadline (repo link, video, live demo)?

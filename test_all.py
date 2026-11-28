@@ -1,0 +1,317 @@
+"""Every rule in the brief, on a fake clock + fake mailbox. Run: python test_all.py"""
+import io
+import json
+import os
+import tempfile
+
+import openpyxl
+
+import engine
+from app import process_upload
+from roster import load
+
+HOST, CATERER = "host@bb.test", "caterer@food.test"
+T0 = 1_000_000.0
+MIN = 60
+
+
+class FakeMail:
+    def __init__(self):
+        self.sent, self.queue, self.fail_next = [], [], 0
+
+    def send(self, to, subject, body):
+        if self.fail_next:
+            self.fail_next -= 1
+            raise ConnectionError("SMTP down")
+        self.sent.append((to, subject, body))
+
+    def fetch(self, after_uid):
+        out, self.queue = self.queue, []
+        return out, 0
+
+    def to(self, addr):
+        return [s for s in self.sent if s[0] == addr]
+
+
+# The fake parser: reply text -> what the LLM would return. Unknown text -> unclear.
+REPLIES = {
+    "yes": {"attending": "yes", "plus_ones": 0, "dietary": [], "stop_emails": False},
+    "yes+1": {"attending": "yes", "plus_ones": 1, "dietary": [], "stop_emails": False},
+    "yes+2": {"attending": "yes", "plus_ones": 2, "dietary": [], "stop_emails": False},
+    "will bring my wife, she's vegan": {"attending": "yes", "plus_ones": 1, "dietary": ["vegan"],
+                                        "stop_emails": False},
+    "no": {"attending": "no", "plus_ones": 0, "dietary": [], "stop_emails": False},
+    "stop emailing me": {"attending": "unclear", "plus_ones": 0, "dietary": [], "stop_emails": True},
+}
+
+
+def fake_parse(body):
+    return dict(REPLIES.get(body, {"attending": "unclear", "plus_ones": 0, "dietary": [],
+                                   "stop_emails": False}))
+
+
+def email(n):
+    return f"g{n}@guest.test"
+
+
+def roster_file(n=4, vips=(), capacity=50, host=HOST, gap=30, window=120, drop=None, edit=None):
+    wb = openpyxl.Workbook()
+    gs = wb.active
+    gs.title = "Guests"
+    gs.append(["Guest ID", "Name", "Email", "VIP"])
+    for i in range(1, n + 1):
+        gs.append([f"G{i:03}", f"Guest {i}", email(i), "Yes" if i in vips else "No"])
+    es = wb.create_sheet("Event")
+    es.append(["Event ID", "Event Name", "Venue Capacity", "Host Email", "Reminder Gap (mins)",
+               "RSVP Window (mins)"])
+    es.append(["EV-01", "Client Dinner", capacity, host, gap, window])
+    if edit:
+        edit(gs, es)
+    if drop:
+        del wb[drop]
+    f = io.BytesIO()
+    wb.save(f)
+    f.seek(0)
+    return f
+
+
+def setup(**kw):
+    db, mail = engine.connect(":memory:"), FakeMail()
+    event, errors, _ = process_upload(roster_file(**kw), db, mail, T0)
+    assert not errors, errors
+    return db, mail
+
+
+def reply(mail, n, text, at_min, subject="Re: [EV-01] You're invited: Client Dinner"):
+    mail.queue.append({"msg_id": f"m{len(mail.sent)}-{n}-{at_min}-{text}", "from": email(n),
+                       "subject": subject, "body": text, "at": T0 + at_min * MIN})
+
+
+def run(db, mail, until_min, start_min=0, replies=()):
+    """Tick once a minute. replies: {minute: [(guest_n, text)]}"""
+    replies = dict(replies)
+    for m in range(start_min, until_min + 1):
+        for n, text in replies.get(m, []):
+            reply(mail, n, text, m)
+        engine.tick(db, mail, fake_parse, T0 + m * MIN)
+
+
+def finals(db):
+    return {g["guest_id"]: (g["final"], g["seats"]) for g in db.execute("SELECT * FROM guests")}
+
+
+def final_report(mail):
+    return next(b for to, s, b in mail.sent if s == "[EV-01] Final headcount")
+
+
+# ---------- 1. bad files: host told, no guest emailed ----------
+
+def test_bad_files():
+    bad = {
+        "missing guests sheet": dict(drop="Guests"),
+        "missing event sheet": dict(drop="Event"),
+        "empty guest list": dict(n=0),
+        "guest with no email": dict(edit=lambda gs, es: setattr(gs.cell(3, 3), "value", None)),
+        "invalid guest email": dict(edit=lambda gs, es: gs.cell(3, 3, "not-an-email")),
+        "duplicate guest id": dict(edit=lambda gs, es: gs.cell(3, 1, "G001")),
+        "no host email": dict(host=None),
+        "capacity not a number": dict(capacity="lots"),
+        "window shorter than gap": dict(gap=60, window=30),
+        "bad VIP value": dict(edit=lambda gs, es: gs.cell(2, 4, "maybe")),
+        "missing column": dict(edit=lambda gs, es: es.delete_cols(3)),
+    }
+    for name, kw in bad.items():
+        db, mail = engine.connect(":memory:"), FakeMail()
+        _, errors, _ = process_upload(roster_file(**kw), db, mail, T0)
+        run(db, mail, 5)
+        assert errors, name
+        assert not [s for s in mail.sent if s[0] != HOST], f"{name}: a guest was emailed"
+        expect_host_mail = "host" not in kw and name != "missing event sheet"
+        assert len(mail.to(HOST)) == int(expect_host_mail), (name, mail.sent)
+        if expect_host_mail:
+            assert mail.to(HOST)[0][1].startswith("[EV-01] Roster problem"), name
+    # same file uploaded twice is refused the second time
+    db, mail = setup()
+    _, errors, _ = process_upload(roster_file(), db, mail, T0)
+    assert errors and "already" in errors[0]
+    # a good file loads cleanly, with loose header spellings and Excel booleans
+    ev, guests, errors, warnings = load(roster_file(vips=(2,), window=180))
+    assert not errors and len(guests) == 4 and guests[1]["vip"] and ev["capacity"] == 50
+    assert warnings  # window over 2 hours
+
+
+# ---------- 2-6. one guest at a time ----------
+
+def test_silent_guest_gets_two_reminders_max():
+    db, mail = setup(n=1)
+    run(db, mail, 130)
+    subjects = [s for _, s, _ in mail.to(email(1))]
+    assert subjects == ["[EV-01] You're invited: Client Dinner", "[EV-01] Reminder: Client Dinner",
+                        "[EV-01] Reminder: Client Dinner"], subjects
+    sent_at = [r["at"] for r in db.execute("SELECT at FROM sent WHERE to_addr=?", (email(1),))]
+    assert [round((t - T0) / MIN) for t in sent_at] == [0, 30, 60]
+    assert finals(db)["G001"] == ("NO_REPLY", 0)
+
+
+def test_decline_is_never_emailed_again():
+    db, mail = setup(n=1, capacity=0 + 1)
+    run(db, mail, 130, replies={5: [(1, "no")]})
+    assert len(mail.to(email(1))) == 1
+    assert finals(db)["G001"] == ("DECLINED", 0)
+
+
+def test_opt_out_is_never_emailed_again():
+    db, mail = setup(n=1)
+    run(db, mail, 130, replies={5: [(1, "stop emailing me")]})
+    assert len(mail.to(email(1))) == 1
+    assert finals(db)["G001"] == ("DECLINED", 0)
+
+
+def test_opt_out_then_waitlisted_still_not_emailed():
+    db, mail = setup(n=2, capacity=1)
+    run(db, mail, 130, replies={5: [(1, "yes")], 6: [(2, "stop emailing me")], 7: [(2, "yes")]})
+    assert finals(db)["G002"] == ("WAITLISTED", 0)
+    assert len(mail.to(email(2))) == 1  # invite only, no waitlist note
+
+
+def test_maybe_gets_one_clarifying_email_then_not_attending():
+    db, mail = setup(n=2)
+    run(db, mail, 130, replies={5: [(1, "maybe, let me check"), (2, "maybe")], 20: [(2, "still not sure")]})
+    for n in (1, 2):
+        subjects = [s for _, s, _ in mail.to(email(n))]
+        assert subjects == ["[EV-01] You're invited: Client Dinner",
+                            "[EV-01] Please confirm: Client Dinner"], subjects
+    assert finals(db)["G001"] == finals(db)["G002"] == ("DECLINED", 0)
+
+
+def test_maybe_then_clear_yes_counts():
+    db, mail = setup(n=1)
+    run(db, mail, 130, replies={5: [(1, "maybe")], 15: [(1, "yes+1")]})
+    assert finals(db)["G001"] == ("ATTENDING", 2)
+
+
+def test_plus_one_and_dietary():
+    db, mail = setup(n=2)
+    run(db, mail, 130, replies={5: [(1, "will bring my wife, she's vegan")], 6: [(2, "yes")]})
+    assert finals(db)["G001"] == ("ATTENDING", 2)
+    rep = final_report(mail)
+    assert "G001 | ATTENDING | 2" in rep and "G002 | ATTENDING | 1" in rep
+    assert "Total headcount (incl. plus-ones): 3" in rep and "vegan: 1" in rep
+
+
+def test_change_of_mind_and_thanks_after_yes():
+    db, mail = setup(n=2)
+    run(db, mail, 130, replies={5: [(1, "yes"), (2, "yes")], 10: [(1, "no"), (2, "thanks!")]})
+    assert finals(db)["G001"] == ("DECLINED", 0)
+    assert finals(db)["G002"] == ("ATTENDING", 1)  # "thanks!" does not undo the yes
+    assert len(mail.to(email(2))) == 1  # and does not trigger a clarifying email
+
+
+# ---------- 7. capacity ----------
+
+def test_capacity_vip_first_then_reply_order_waitlist_told():
+    db, mail = setup(n=5, vips=(4,), capacity=5)
+    run(db, mail, 130, replies={
+        5: [(1, "yes+1")],   # 2 seats, first non-VIP
+        6: [(2, "yes+2")],   # 3 seats, does not fit after VIP + G001
+        7: [(3, "yes")],     # 1 seat, still fits
+        8: [(4, "yes+1")],   # VIP, replied after the others but seated first
+        9: [(5, "yes")],     # no room left
+    })
+    f = finals(db)
+    assert f["G004"] == ("ATTENDING", 2) and f["G001"] == ("ATTENDING", 2) and f["G003"] == ("ATTENDING", 1)
+    assert f["G002"] == ("WAITLISTED", 0) and f["G005"] == ("WAITLISTED", 0)
+    assert sum(s for _, s in f.values()) <= 5
+    for n in (2, 5):
+        assert mail.to(email(n))[-1][1] == "[EV-01] Waitlist: Client Dinner"
+        assert "WAITLIST" in mail.to(email(n))[-1][2]
+    assert "Total headcount (incl. plus-ones): 5" in final_report(mail)
+
+
+def test_vips_alone_over_capacity():
+    db, mail = setup(n=3, vips=(1, 2, 3), capacity=2)
+    run(db, mail, 130, replies={5: [(2, "yes")], 6: [(1, "yes")], 7: [(3, "yes")]})
+    f = finals(db)
+    assert f["G002"][0] == f["G001"][0] == "ATTENDING" and f["G003"][0] == "WAITLISTED"
+
+
+# ---------- 8. silent VIP ----------
+
+def test_silent_vip_escalated_and_not_counted():
+    db, mail = setup(n=3, vips=(2, 3))
+    run(db, mail, 130, replies={5: [(1, "yes")], 6: [(3, "yes")]})
+    host = [s for _, s, _ in mail.to(HOST)]
+    assert host == ["[EV-01] ESCALATION [G002]", "[EV-01] Final headcount"], host
+    assert finals(db)["G002"] == ("NO_REPLY", 0)
+    assert "Total headcount (incl. plus-ones): 2" in final_report(mail)
+    close_at = next(r["at"] for r in db.execute("SELECT at FROM sent WHERE key='host:escalation:G002'"))
+    assert close_at == T0 + 120 * MIN  # the minute the window closes
+
+
+# ---------- 9. who gets emailed and how ----------
+
+def test_subjects_and_recipients():
+    db, mail = setup(n=6, vips=(6,), capacity=3)
+    run(db, mail, 130, replies={5: [(1, "yes+2")], 6: [(2, "maybe")], 7: [(3, "no")], 8: [(4, "yes")]})
+    allowed = {HOST} | {email(n) for n in range(1, 7)}
+    assert mail.sent and all(s.startswith("[EV-01] ") for _, s, _ in mail.sent)
+    assert {to for to, _, _ in mail.sent} <= allowed
+    ev = db.execute("SELECT * FROM events").fetchone()
+    try:
+        engine._send(db, mail, ev, "x", CATERER, "Final headcount", "...", T0)
+        raise AssertionError("emailed the caterer")
+    except ValueError:
+        pass
+    rep = final_report(mail).splitlines()
+    assert rep[:6] == ["G001 | ATTENDING | 3", "G002 | DECLINED | 0", "G003 | DECLINED | 0",
+                       "G004 | WAITLISTED | 0", "G005 | NO_REPLY | 0", "G006 | NO_REPLY | 0"], rep
+    assert len([s for _, s, _ in mail.to(HOST) if s.endswith("Final headcount")]) == 1
+
+
+def test_replies_matched_safely():
+    db, mail = setup(n=2)
+    reply(mail, 1, "yes", 5)
+    mail.queue.append({"msg_id": "x1", "from": "stranger@x.test", "subject": "Re: [EV-01]",
+                       "body": "yes", "at": T0 + 5 * MIN})
+    mail.queue.append({"msg_id": "x2", "from": HOST, "subject": "Re: [EV-01] Final headcount",
+                       "body": "yes", "at": T0 + 5 * MIN})
+    engine.tick(db, mail, fake_parse, T0 + 5 * MIN)
+    reply(mail, 1, "yes", 5)  # same message delivered twice
+    mail.queue[-1]["msg_id"] = db.execute("SELECT msg_id FROM inbox WHERE guest_id='G001'").fetchone()[0]
+    engine.tick(db, mail, fake_parse, T0 + 6 * MIN)
+    assert db.execute("SELECT COUNT(*) FROM inbox WHERE guest_id='G001'").fetchone()[0] == 1
+    run(db, mail, 125, start_min=7)
+    reply(mail, 2, "yes", 126)  # after close
+    engine.tick(db, mail, fake_parse, T0 + 126 * MIN)
+    assert finals(db) == {"G001": ("ATTENDING", 1), "G002": ("NO_REPLY", 0)}
+    assert "after" in db.execute("SELECT note FROM inbox WHERE guest_id='G002'").fetchone()[0]
+
+
+# ---------- 10. restarts and outages ----------
+
+def test_restart_and_smtp_outage_never_duplicate():
+    path = os.path.join(tempfile.mkdtemp(), "t.db")
+    db, mail = engine.connect(path), FakeMail()
+    process_upload(roster_file(n=3), db, mail, T0)
+    mail.fail_next = 2  # SMTP fails on the first two tries
+    for m in range(0, 41):
+        try:
+            engine.tick(db, mail, fake_parse, T0 + m * MIN)
+        except ConnectionError:  # engine.run logs and carries on, the same way
+            pass
+    assert len(mail.sent) == 6  # 3 invites (sent at minute 2) + 3 first reminders
+    db.close()
+    db = engine.connect(path)  # worker restarted
+    run(db, mail, 130, start_min=40)
+    run(db, mail, 140, start_min=131)  # ticks after close do nothing
+    for n in (1, 2, 3):
+        assert len(mail.to(email(n))) == 3, mail.to(email(n))  # invite + 2 reminders, no dupes
+    assert len(mail.to(HOST)) == 1
+
+
+if __name__ == "__main__":
+    tests = [(k, v) for k, v in dict(globals()).items() if k.startswith("test_")]
+    for name, fn in tests:
+        fn()
+        print("ok", name)
+    print(f"\n{len(tests)} passed")

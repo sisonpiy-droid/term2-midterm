@@ -1,0 +1,270 @@
+"""The RSVP loop: invites, replies, reminders, clarifications, seating, host reports.
+
+tick() is the whole system. It is called every 30 s with a clock value, a mailbox and a
+reply parser, so tests can run a 2-hour event in milliseconds with fakes.
+"""
+import json
+import sqlite3
+import time
+import traceback
+from collections import Counter
+
+MAX_REMINDERS = 2
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events(event_id TEXT PRIMARY KEY, name TEXT, capacity INT,
+  host_email TEXT, gap_min INT, window_min INT, started_at REAL, closed INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS guests(event_id TEXT, guest_id TEXT, pos INT, name TEXT, email TEXT,
+  vip INT, state TEXT DEFAULT 'NEW', no_contact INT DEFAULT 0, reminders INT DEFAULT 0,
+  last_sent REAL, clarified INT DEFAULT 0, plus_ones INT DEFAULT 0, dietary TEXT DEFAULT '[]',
+  yes_at REAL, final TEXT, seats INT DEFAULT 0, PRIMARY KEY(event_id, guest_id));
+CREATE TABLE IF NOT EXISTS sent(event_id TEXT, key TEXT, to_addr TEXT, subject TEXT, body TEXT,
+  at REAL, PRIMARY KEY(event_id, key));
+CREATE TABLE IF NOT EXISTS inbox(msg_id TEXT PRIMARY KEY, event_id TEXT, guest_id TEXT, at REAL,
+  sender TEXT, subject TEXT, body TEXT, parsed TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+"""
+# Guest states: NEW (invite not sent yet), INVITED (waiting), WANTS_SEAT, DECLINED,
+# OPTED_OUT, CLARIFYING (one clarifying email sent), UNCLEAR (still unclear after it).
+# no_contact=1 once a guest declines or asks to be left alone; it is never cleared.
+
+
+def connect(path="rsvp.db"):
+    db = sqlite3.connect(path, check_same_thread=False)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    return db
+
+
+def start_event(db, event, guests, now):
+    """Store a validated roster. Invites go out on the next tick."""
+    if db.execute("SELECT 1 FROM events WHERE event_id=?", (event["event_id"],)).fetchone():
+        raise ValueError(f"Event {event['event_id']} was already uploaded.")
+    with db:
+        db.execute("INSERT INTO events(event_id,name,capacity,host_email,gap_min,window_min,started_at)"
+                   " VALUES(?,?,?,?,?,?,?)", (event["event_id"], event["event_name"], event["capacity"],
+                   event["host_email"].lower(), event["gap_min"], event["window_min"], now))
+        db.executemany("INSERT INTO guests(event_id,guest_id,pos,name,email,vip) VALUES(?,?,?,?,?,?)",
+                       [(event["event_id"], g["guest_id"], i, g["name"], g["email"].lower(), int(g["vip"]))
+                        for i, g in enumerate(guests)])
+
+
+def _close_at(ev):
+    return ev["started_at"] + ev["window_min"] * 60
+
+
+def _clock(ts):
+    return time.strftime("%I:%M %p", time.localtime(ts)).lstrip("0")
+
+
+def _send(db, mail, ev, key, to, subject, body, now):
+    """Send at most once per (event, key). Only ever to this event's guests or its host."""
+    allowed = {ev["host_email"]} | {r[0] for r in db.execute(
+        "SELECT email FROM guests WHERE event_id=?", (ev["event_id"],))}
+    if to not in allowed:
+        raise ValueError(f"Refusing to email {to}: not a guest or the host of {ev['event_id']}.")
+    subject = f"[{ev['event_id']}] {subject}"
+    with db:
+        cur = db.execute("INSERT OR IGNORE INTO sent VALUES(?,?,?,?,?,?)",
+                         (ev["event_id"], key, to, subject, body, now))
+    if cur.rowcount == 0:
+        return False  # already sent before (e.g. the worker restarted)
+    try:
+        mail.send(to, subject, body)
+    except Exception:
+        with db:
+            db.execute("DELETE FROM sent WHERE event_id=? AND key=?", (ev["event_id"], key))
+        raise  # retried next tick
+    return True
+
+
+def _update(db, g, **fields):
+    with db:
+        db.execute(f"UPDATE guests SET {', '.join(f'{k}=?' for k in fields)} "
+                   "WHERE event_id=? AND guest_id=?", (*fields.values(), g["event_id"], g["guest_id"]))
+
+
+# ---------- emails ----------
+
+def invite_text(ev, g):
+    return (f"Hi {g['name'] or 'there'},\n\nYou're invited to {ev['name']}.\n\n"
+            "Please reply to this email and tell us:\n"
+            "1. Will you be attending?\n"
+            "2. Are you bringing anyone? If yes, how many people?\n"
+            "3. Any dietary requirements, for you or anyone you bring?\n\n"
+            f"Please reply by {_clock(_close_at(ev))}.\n"
+            "If you'd rather not receive these emails, just tell us and we won't write again.\n\n"
+            "Basil & Brass Events")
+
+
+def reminder_text(ev, g, n):
+    return (f"Hi {g['name'] or 'there'},\n\nA quick reminder: we haven't heard from you about "
+            f"{ev['name']}.\n\nCould you reply with whether you're coming, how many people you're "
+            f"bringing, and any dietary requirements? RSVPs close at {_clock(_close_at(ev))}.\n\n"
+            "Basil & Brass Events")
+
+
+def clarify_text(ev, g):
+    return (f"Hi {g['name'] or 'there'},\n\nThanks for your reply about {ev['name']}. "
+            "We couldn't tell for sure whether you'll be there.\n\n"
+            "Could you reply with a clear yes or no, how many people you're bringing, "
+            f"and any dietary requirements? If we don't have a clear answer by {_clock(_close_at(ev))}, "
+            "we'll count you as not attending.\n\nBasil & Brass Events")
+
+
+def waitlist_text(ev, g):
+    return (f"Hi {g['name'] or 'there'},\n\nThank you for replying. {ev['name']} is now full, "
+            "so you are on the WAITLIST. Your seat is not confirmed.\n\n"
+            "The host will contact you directly if a seat becomes available.\n\nBasil & Brass Events")
+
+
+def escalation_text(ev, g):
+    return (f"VIP guest {g['guest_id']} ({g['name']}, {g['email']}) has not replied to the "
+            f"invitation for {ev['name']}, and the RSVP window has closed.\n\n"
+            "They are NOT counted in the final headcount. Whether to hold a seat for them is your call.")
+
+
+def report(ev, guests):
+    """The Final headcount body. guests: rows with final, seats, dietary, in roster order."""
+    lines = [f"{g['guest_id']} | {g['final']} | {g['seats']}" for g in guests]
+    diet = Counter(d for g in guests if g["final"] == "ATTENDING" for d in json.loads(g["dietary"]))
+    total = sum(g["seats"] for g in guests)
+    out = "\n".join(lines) + f"\n\nTotal headcount (incl. plus-ones): {total}\n"
+    out += f"Venue capacity: {ev['capacity']}\n\nDietary requirements:\n"
+    out += "\n".join(f"{k}: {v}" for k, v in sorted(diet.items())) if diet else "none"
+    return out + "\n"
+
+
+# ---------- the loop ----------
+
+def seat(guests, capacity):
+    """{guest_id: (final, seats)}. VIPs first, then reply order; a party is seated whole or waitlisted."""
+    out = {}
+    for g in guests:
+        if g["state"] in ("NEW", "INVITED"):
+            out[g["guest_id"]] = ("NO_REPLY", 0)
+        elif g["state"] != "WANTS_SEAT":
+            out[g["guest_id"]] = ("DECLINED", 0)  # declined, opted out, or still unclear
+    left = capacity
+    wanting = [g for g in guests if g["state"] == "WANTS_SEAT"]
+    for g in sorted(wanting, key=lambda g: (not g["vip"], g["yes_at"], g["pos"])):
+        size = 1 + g["plus_ones"]
+        if size <= left:  # a smaller party further down may still fit, so keep going
+            out[g["guest_id"]], left = ("ATTENDING", size), left - size
+        else:
+            out[g["guest_id"]] = ("WAITLISTED", 0)
+    return out
+
+
+def _match(db, msg):
+    """Which (event, guest) a reply belongs to, or (None, reason)."""
+    rows = db.execute("SELECT g.*, e.closed, e.started_at, e.window_min FROM guests g "
+                      "JOIN events e USING(event_id) WHERE g.email=?", (msg["from"],)).fetchall()
+    if not rows:
+        return None, "sender is not a guest"
+    tagged = [r for r in rows if f"[{r['event_id']}]" in msg["subject"]]
+    pool = tagged or [r for r in rows if not r["closed"]]
+    if len(pool) != 1:
+        return None, "cannot tell which event this reply is for"
+    return pool[0], None
+
+
+def handle_reply(db, mail, parse, msg, now):
+    if db.execute("SELECT 1 FROM inbox WHERE msg_id=?", (msg["msg_id"],)).fetchone():
+        return
+    g, note = _match(db, msg)
+    parsed = None
+    if g is not None and (g["closed"] or msg["at"] >= _close_at(g)):
+        note = "arrived after the RSVP window closed"
+    elif g is not None:
+        parsed = parse(msg["body"])
+        note = _apply(db, mail, g, parsed, msg["at"], now)
+    with db:
+        db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?,?,?)",
+                   (msg["msg_id"], g and g["event_id"], g and g["guest_id"], msg["at"], msg["from"],
+                    msg["subject"], msg["body"][:5000], parsed and json.dumps(parsed), note))
+
+
+def _apply(db, mail, g, p, at, now):
+    no_contact = 1 if p["stop_emails"] or g["no_contact"] else 0
+    if p["attending"] == "yes":
+        _update(db, g, state="WANTS_SEAT", plus_ones=p["plus_ones"], dietary=json.dumps(p["dietary"]),
+                yes_at=g["yes_at"] or at, no_contact=no_contact)
+        return "attending"
+    if p["attending"] == "no":
+        _update(db, g, state="DECLINED", plus_ones=0, dietary="[]", yes_at=None, no_contact=1)
+        return "declined"
+    # unclear
+    if g["state"] in ("WANTS_SEAT", "DECLINED"):
+        _update(db, g, no_contact=no_contact)  # e.g. "thanks!" after a yes: keep the clear answer
+        return "unclear, kept earlier answer"
+    if p["stop_emails"]:
+        _update(db, g, state="OPTED_OUT", no_contact=1)
+        return "asked not to be emailed"
+    if g["clarified"] or g["no_contact"]:
+        _update(db, g, state="UNCLEAR")
+        return "still unclear after clarifying: not attending"
+    ev = db.execute("SELECT * FROM events WHERE event_id=?", (g["event_id"],)).fetchone()
+    _send(db, mail, ev, f"{g['guest_id']}:clarify", g["email"], f"Please confirm: {ev['name']}",
+          clarify_text(ev, g), now)
+    _update(db, g, state="CLARIFYING", clarified=1, last_sent=now)
+    return "unclear: clarifying email sent"
+
+
+def _chase(db, mail, ev, now):
+    for g in db.execute("SELECT * FROM guests WHERE event_id=? AND state IN ('NEW','INVITED') "
+                        "AND no_contact=0 ORDER BY pos", (ev["event_id"],)).fetchall():
+        if g["state"] == "NEW":
+            _send(db, mail, ev, f"{g['guest_id']}:invite", g["email"], f"You're invited: {ev['name']}",
+                  invite_text(ev, g), now)
+            _update(db, g, state="INVITED", last_sent=now)
+        elif g["reminders"] < MAX_REMINDERS and now >= g["last_sent"] + ev["gap_min"] * 60:
+            n = g["reminders"] + 1
+            _send(db, mail, ev, f"{g['guest_id']}:reminder{n}", g["email"], f"Reminder: {ev['name']}",
+                  reminder_text(ev, g, n), now)
+            _update(db, g, reminders=n, last_sent=now)
+
+
+def close_event(db, mail, ev, now):
+    """Safe to re-run after a crash: results are recomputed the same way, sends are keyed."""
+    eid = ev["event_id"]
+    guests = db.execute("SELECT * FROM guests WHERE event_id=? ORDER BY pos", (eid,)).fetchall()
+    for g in guests:  # straight away, before anything else
+        if g["vip"] and g["state"] in ("NEW", "INVITED"):
+            _send(db, mail, ev, f"host:escalation:{g['guest_id']}", ev["host_email"],
+                  f"ESCALATION [{g['guest_id']}]", escalation_text(ev, g), now)
+    for gid, (final, seats) in seat(guests, ev["capacity"]).items():
+        with db:
+            db.execute("UPDATE guests SET final=?, seats=? WHERE event_id=? AND guest_id=?",
+                       (final, seats, eid, gid))
+    guests = db.execute("SELECT * FROM guests WHERE event_id=? ORDER BY pos", (eid,)).fetchall()
+    for g in guests:
+        if g["final"] == "WAITLISTED" and not g["no_contact"]:
+            _send(db, mail, ev, f"{g['guest_id']}:waitlist", g["email"], f"Waitlist: {ev['name']}",
+                  waitlist_text(ev, g), now)
+    _send(db, mail, ev, "host:final", ev["host_email"], "Final headcount", report(ev, guests), now)
+    with db:
+        db.execute("UPDATE events SET closed=1 WHERE event_id=?", (eid,))
+
+
+def tick(db, mail, parse, now):
+    row = db.execute("SELECT v FROM meta WHERE k='last_uid'").fetchone()
+    msgs, last = mail.fetch(int(row[0]) if row else None)
+    for msg in sorted(msgs, key=lambda m: m["at"]):
+        handle_reply(db, mail, parse, msg, now)
+    with db:
+        db.execute("INSERT OR REPLACE INTO meta VALUES('last_uid', ?)", (str(last),))
+    for ev in db.execute("SELECT * FROM events WHERE closed=0").fetchall():
+        if now >= _close_at(ev):
+            close_event(db, mail, ev, now)
+        else:
+            _chase(db, mail, ev, now)
+
+
+def run(db, mail, parse, every=30):
+    while True:
+        try:
+            tick(db, mail, parse, time.time())
+        except Exception:
+            traceback.print_exc()  # e.g. Gmail down: everything is keyed, next tick picks up
+        time.sleep(every)
