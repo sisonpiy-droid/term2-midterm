@@ -42,9 +42,13 @@ SCHEMA = {
 
 def strip_quote(body):
     """Keep only what the guest wrote, not the quoted email they replied to."""
+    body = body.replace("\r\n", "\n")
+    m = re.search(r"(?m)^\s*On [\s\S]{0,200}?wrote:\s*$", body)  # Gmail may wrap this line in two
+    if m:
+        body = body[:m.start()]
     lines = []
-    for line in body.replace("\r\n", "\n").split("\n"):
-        if re.match(r"^\s*On .+wrote:\s*$", line) or line.startswith(("-----Original", "________")):
+    for line in body.split("\n"):
+        if line.startswith(("-----Original", "________")):
             break
         if not line.lstrip().startswith(">"):
             lines.append(line)
@@ -105,12 +109,13 @@ def providers():
 
 
 def parse_reply(body):
-    """Primary first, backup if it fails; if both fail, one more round. Never guesses: failure = unclear."""
+    """Primary first, backup if it fails; if both fail, one more round. Never guesses: if no reader
+    can answer it raises, and the engine holds the reply and tries again on the next tick."""
     text = strip_quote(body)
     chain = providers()
     if not chain:
-        print("No OPENROUTER_API_KEY or GEMINI_API_KEY set: every reply counts as unclear")
-    if not text or not chain:
+        raise RuntimeError("no OPENROUTER_API_KEY or GEMINI_API_KEY is set")
+    if not text:
         return dict(UNCLEAR)
     prompt = PROMPT.replace("{reply}", text)
     for round_ in (1, 2):
@@ -121,4 +126,4 @@ def parse_reply(body):
                 print(f"parse_reply: {name} failed: {e!r}")
         if round_ == 1:
             time.sleep(4)  # most failures are rate limits (429): give them a moment before round 2
-    return dict(UNCLEAR)
+    raise RuntimeError("every reply reader failed")

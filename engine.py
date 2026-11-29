@@ -228,7 +228,11 @@ def handle_reply(db, mail, parse, msg, now):
     if g is not None and (g["closed"] or msg["at"] >= _close_at(g)):
         note = "arrived after the RSVP window closed"
     elif g is not None:
-        parsed = parse(msg["body"])
+        try:
+            parsed = parse(msg["body"])
+        except Exception as e:  # reader down (quota, outage): don't judge the reply, retry next tick
+            print(f"reply from {g['guest_id']} held, reader unavailable: {e}")
+            return False
         note = _apply(db, mail, g, parsed, msg["at"], now)
     keep = g is not None  # the inbox may be someone's personal Gmail: store nothing of unrelated mail
     with db:
@@ -324,10 +328,14 @@ def tick(db, mail, parse, now):
     key = "last_uid:" + getattr(mail, "mailbox_id", "mailbox")  # a position in one mailbox means nothing in another
     row = db.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
     msgs, last = mail.fetch(int(row[0]) if row else None)
+    held = False
     for msg in sorted(msgs, key=lambda m: m["at"]):
-        handle_reply(db, mail, parse, msg, now)
-    with db:
-        db.execute("INSERT INTO meta VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, str(last)))
+        if handle_reply(db, mail, parse, msg, now) is False:
+            held = True
+            break  # keep the order: this reply and everything after it are fetched again next tick
+    if not held:
+        with db:
+            db.execute("INSERT INTO meta VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, str(last)))
     for ev in db.execute("SELECT * FROM events WHERE closed=0").fetchall():
         if now >= _close_at(ev):
             close_event(db, mail, ev, now)

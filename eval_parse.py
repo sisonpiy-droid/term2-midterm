@@ -32,7 +32,12 @@ if __name__ == "__main__":
     assert strip_quote("ok\n> quoted\nmore\nOn Mon, X wrote:\nold") == "ok\nmore"
     bad = 0
     for text, att, plus, diet, stop in CASES:
-        got = parse_reply(text)
+        try:
+            got = parse_reply(text)
+        except RuntimeError as err:
+            bad += 1
+            print('FAIL', repr(text[:60]), 'reader unavailable:', err)
+            continue
         want = {"attending": att, "plus_ones": plus, "dietary": diet, "stop_emails": stop}
         miss = {k: (v, got[k]) for k, v in want.items()
                 if v is not None and (sorted(got[k]) if k == "dietary" else got[k]) != (sorted(v) if k == "dietary" else v)}

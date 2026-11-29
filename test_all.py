@@ -441,11 +441,47 @@ def test_reply_reader_falls_back_primary_then_backup():
         calls.clear()
         parse.providers = lambda: [("primary", make("primary", OSError("down"))),
                                    ("backup", make("backup", OSError("429")))]
-        assert parse.parse_reply("yes + wife")["attending"] == "unclear" and len(calls) == 4  # two rounds
+        calls.clear()
+        try:
+            parse.parse_reply("yes + wife")
+            raise AssertionError("should not guess when every reader failed")
+        except RuntimeError:
+            assert len(calls) == 4  # two rounds over both readers
         parse.providers = lambda: []
-        assert parse.parse_reply("yes")["attending"] == "unclear"  # no keys at all: never guess
+        try:
+            parse.parse_reply("yes")
+            raise AssertionError("should not guess with no keys")
+        except RuntimeError:
+            pass
     finally:
         parse.time.sleep, parse.providers = real_sleep, real_providers
+
+
+def test_reply_is_held_while_the_reader_is_down_then_counted():
+    db, mail = setup(n=1)
+    inbox, down = [], [True]
+    mail.fetch = lambda after: ([m for u, m in inbox if u > (after or 0)], max([u for u, _ in inbox], default=0))
+    parse = lambda body: (_ for _ in ()).throw(OSError("429 quota")) if down[0] else fake_parse(body)
+    engine.tick(db, mail, parse, T0)  # invitation out, mailbox position noted
+    inbox.append((1, {"msg_id": "m1", "from": email(1), "subject": "Re: [EV-01] invited", "body": "yes+1",
+                      "at": T0 + 5 * MIN}))
+    engine.tick(db, mail, parse, T0 + 5 * MIN)
+    assert db.execute("SELECT COUNT(*) FROM inbox").fetchone()[0] == 0  # held, not judged
+    assert len(mail.to(email(1))) == 1  # no pointless clarifying email
+    down[0] = False
+    engine.tick(db, mail, parse, T0 + 6 * MIN)  # reader is back: same reply is picked up again
+    assert db.execute("SELECT state, plus_ones FROM guests").fetchone()[:2] == ("WANTS_SEAT", 1)
+    assert len(mail.to(email(1))) == 1
+    engine.tick(db, mail, parse, T0 + 7 * MIN)
+    assert db.execute("SELECT COUNT(*) FROM inbox").fetchone()[0] == 1  # and only once
+
+
+def test_quoted_text_is_cut_even_when_gmail_wraps_the_on_wrote_line():
+    import parse
+    body = ("I'm coming\r\nWith a person , I love non veg\r\n\r\nOn Sun, 29 Nov, 2026, 6:53 pm Basil & Brass Events, <\r\n"
+            "random.user@gmail.com> wrote:\r\n\r\n> Hi there,\r\n> You're invited")
+    assert parse.strip_quote(body) == "I'm coming\nWith a person , I love non veg"
+    assert parse.strip_quote("ok\n> q\nmore\nOn Mon, X wrote:\nold") == "ok\nmore"
 
 
 def test_mailbox_position_is_kept_per_mailbox():

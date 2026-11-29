@@ -199,7 +199,7 @@ def index():
     return render_template_string(
         PAGE, errors=errors, warnings=warnings, started=started, events=events, demo=CFG["demo"],
         now=engine._clock(clock()), offset=int(CFG["offset"] // 60), clock=engine._clock,
-        gemini=bool(os.environ.get("GEMINI_API_KEY")), sender=os.environ.get("GMAIL_USER")), \
+        gemini=bool(os.environ.get("OPENROUTER_API_KEY") or os.environ.get("GEMINI_API_KEY")), sender=os.environ.get("GMAIL_USER")), \
         (400 if errors else 200)
 
 
@@ -338,7 +338,7 @@ below and you can reply as them. Add <code>GMAIL_USER</code> and <code>GMAIL_APP
 {% for m in [5, 30, 60, 120] %}<form class=inline method=post action=/demo/skip><input type=hidden name=minutes value={{ m }}>
 <button class=ghost>+{{ m }} min</button></form>{% endfor %}</div></div>
 {% else %}<div class="card banner">Sending real email from <b>{{ sender }}</b>. Replies are read from that inbox every 30 seconds.</div>{% endif %}
-{% if not gemini %}<div class="card err">GEMINI_API_KEY is not set, so every reply will count as unclear. Add it to <code>.env</code>.</div>{% endif %}
+{% if not gemini %}<div class="card err">No reply-reader key is set (<code>OPENROUTER_API_KEY</code> or <code>GEMINI_API_KEY</code>), so replies are held unread until one is added.</div>{% endif %}
 
 <div class=card><form method=post enctype=multipart/form-data class=row>
 <input type=file name=roster accept=.xlsx required aria-label="Roster file"><button>Upload and start RSVPs</button>
