@@ -180,6 +180,16 @@ def _positive_int(v):
     return int(f) if f == int(f) and f > 0 else None
 
 
+MAX_GUESTS = 500       # events here have 40-120 guests; far more is almost certainly a mistake
+MAX_SCAN_ROWS = 5000   # never walk a million formatted-but-blank rows
+
+
+def _text(v, limit=100):
+    """One plain line. Line breaks and control characters become spaces: in a name or event
+    name they would otherwise break the email headers and stop every email from sending."""
+    return re.sub(r"[\x00-\x1f\x7f  ]+|\s{2,}", " ", str(v if v is not None else "")).strip()[:limit]
+
+
 def _email(v):
     """'Asha <ASHA@x.com>' or 'mailto:asha@x.com ' -> 'asha@x.com'; otherwise the trimmed text."""
     s = str(v or "").strip().lower()
@@ -213,8 +223,8 @@ def load(path_or_file):
                 errors.append(f"The Event sheet should have one row, it has {len(rows)}.")
             r = rows[0]
             event = {f: _cell(r, i) for f, i in cols.items()}
-            for f in ("event_id", "event_name"):
-                event[f] = str(event[f] or "").strip()
+            event["event_id"] = _text(event["event_id"], 40)
+            event["event_name"] = _text(event["event_name"])
             event["host_email"] = _email(event["host_email"])
             event["event_name"] = event["event_name"] or event["event_id"]
             if not event["event_id"]:
@@ -243,10 +253,15 @@ def load(path_or_file):
         cols = _columns(gs, GUEST_COLS, "Guests", errors, optional={"id"})
         ids, emails = set(), set()
         for n, r in enumerate(gs.iter_rows(min_row=2, values_only=True), start=2):
+            if n > MAX_SCAN_ROWS:
+                break
             g = {f: _cell(r, i) for f, i in cols.items()}
             if all(g[f] in (None, "") for f in ("id", "name", "email")):
                 continue  # blank row (a VIP value alone, e.g. a pre-filled "No", is not a guest)
-            gid = str(g["id"] or "").strip() or f"G{n - 1:03}"  # blank ID: number by row
+            if len(guests) >= MAX_GUESTS:
+                errors.append(f"The guest list has more than {MAX_GUESTS} guests. Please split it into separate events.")
+                break
+            gid = _text(g["id"], 40) or f"G{n - 1:03}"  # blank ID: number by row
             email = _email(g["email"])
             vip = _norm(g["vip"]) if not isinstance(g["vip"], bool) else str(g["vip"]).lower()
             label = f"{gid} (row {n})"
@@ -262,7 +277,7 @@ def load(path_or_file):
                 errors.append(f"Guest {label} has VIP value '{g['vip']}'; use Yes or No.")
             ids.add(gid)
             emails.add(email)
-            guests.append({"guest_id": gid, "name": str(g["name"] or "").strip(), "email": email,
+            guests.append({"guest_id": gid, "name": _text(g["name"]), "email": email,
                            "vip": vip in TRUE})
         if not guests:
             errors.append("The guest list is empty.")

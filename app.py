@@ -21,12 +21,13 @@ from flask import Flask, abort, jsonify, redirect, render_template_string, reque
 import engine
 import roster
 from mail import DemoMail, Gmail
-from parse import parse_reply
+from parse import parse_reply, providers
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ON_VERCEL = bool(os.environ.get("VERCEL"))
 EVERY = 20         # seconds between ticks
 LOOP_BUDGET = 240  # seconds one /api/tick invocation keeps ticking (Vercel Hobby limit is 300)
+LEASE = 120        # a running loop renews this every tick; a dead one stops blocking after this long
 MAX_UPLOAD = 4 * 1024 * 1024  # Vercel rejects request bodies over 4.5 MB
 
 
@@ -168,6 +169,31 @@ def upload_from_request():
     return event, errors, warnings
 
 
+STALE = 60  # seconds without a completed tick before a status check steps in
+
+
+def refresh():
+    """Called when someone views an event. Normally a no-op: the loop is ticking. If the loop has
+    gone quiet (a dropped hand-over, a crashed run), run a tick right here, so a due email or a
+    result never waits on it, and restart the background loop."""
+    try:
+        with db() as conn:
+            age = engine.last_tick_age(conn, clock())
+            if not engine.open_events(conn) or (age is not None and age < STALE):
+                return
+            if not engine.take_lease(conn, clock(), STALE + 30):
+                return  # a loop holds the lease and is working
+        try:
+            tick()
+        finally:
+            with db() as conn:
+                engine.release_lease(conn)
+        if ON_VERCEL:
+            kick(request.url_root)
+    except Exception:
+        traceback.print_exc()  # a status page must never fail because of this
+
+
 @app.route("/", methods=["GET", "POST"])
 def index():
     errors, warnings, started = [], [], None
@@ -176,10 +202,8 @@ def index():
         started = None if errors else event["event_id"]
         if wants_json():
             return upload_json(event, errors, warnings)
-    elif ON_VERCEL:
-        with db() as conn:
-            if engine.open_events(conn):
-                kick(request.url_root)  # cheap: does nothing if a loop already holds the lease
+    else:
+        refresh()
     with db() as conn:
         events = [dict(e) for e in conn.execute("SELECT * FROM events ORDER BY started_at DESC LIMIT 20")]
         for e in events:
@@ -224,9 +248,25 @@ def api_upload():
 
 @app.get("/api/events/<eid>")
 def api_event(eid):
+    refresh()
     with db() as conn:
         status = event_status(conn, eid)
     return (jsonify(status), 200) if status else (jsonify(ok=False, error=f"No event {eid}."), 404)
+
+
+@app.get("/api/health")
+def health():
+    """For monitoring and for a quick 'is it really working' check. Booleans only: no secrets."""
+    try:
+        with db() as conn:
+            age = engine.last_tick_age(conn, clock())
+            open_events = engine.open_events(conn)
+    except Exception:
+        traceback.print_exc()
+        return jsonify(ok=False, error="database unreachable"), 503
+    return jsonify(ok=True, mode="demo" if CFG["demo"] else "email", open_events=open_events,
+                   seconds_since_last_tick=None if age is None else round(age),
+                   reply_reader_configured=bool(providers()))
 
 
 @app.route("/api/tick", methods=["GET", "POST"])
@@ -236,7 +276,7 @@ def api_tick():
     with db() as conn:
         if not engine.open_events(conn):
             return jsonify(ok=True, ticks=0, note="no open events")
-        if not engine.take_lease(conn, start, LOOP_BUDGET + 40):
+        if not engine.take_lease(conn, start, LEASE):
             return jsonify(ok=True, ticks=0, note="a loop is already running")
     ticks, more = 0, True
     try:
@@ -248,6 +288,7 @@ def api_tick():
             ticks += 1
             with db() as conn:
                 more = bool(engine.open_events(conn))
+                engine.renew_lease(conn, time.time(), LEASE)  # a dead loop frees its slot within LEASE seconds
             if more:
                 time.sleep(EVERY)
     finally:

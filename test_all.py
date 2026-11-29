@@ -497,6 +497,116 @@ def test_mailbox_position_is_kept_per_mailbox():
     assert seen == [None, 77, None], seen
 
 
+def test_roster_text_is_cleaned_and_size_capped():
+    def nasty(gs, es):
+        gs.cell(2, 2).value = "Asha\r\nBcc: attacker@evil.test\tRao"  # would break the email headers
+        es.cell(2, 2).value = "Dinner\nSubject: hijack"
+    ev, guests, errors, _ = load(roster_file(n=2, edit=nasty))
+    assert not errors
+    assert "\n" not in guests[0]["name"] and "\r" not in guests[0]["name"] and "\t" not in guests[0]["name"]
+    assert "\n" not in ev["event_name"]
+    db, mail = engine.connect(":memory:"), FakeMail()
+    process_upload(roster_file(n=2, edit=nasty), db, mail, T0)
+    run(db, mail, 5)
+    assert len(mail.to(email(1))) == 1  # and the invitation really went out
+
+    wb = roster.workbook([[f"G{i:04}", f"Guest {i}", f"g{i}@guest.test", "No"] for i in range(1, roster.MAX_GUESTS + 2)],
+                         ["EV-BIG", "Big", 100, HOST, 30, 60])
+    f = io.BytesIO()
+    wb.save(f)
+    f.seek(0)
+    _, _, errors, _ = load(f)
+    assert any("more than" in e for e in errors)
+
+
+def test_one_bad_address_never_blocks_the_others():
+    db, mail = setup(n=3, vips=(3,))
+    real_send = mail.send
+
+    def send(to, subject, body):
+        if to == email(2):
+            raise OSError("550 no such user")  # this one address is always refused
+        real_send(to, subject, body)
+    mail.send = send
+    run(db, mail, 130)
+    assert len(mail.to(email(1))) == 3 and len(mail.to(email(3))) == 3  # invite + 2 reminders, both unaffected
+    assert not mail.to(email(2))
+    assert db.execute("SELECT closed FROM events").fetchone()[0] == 1
+    rep = final_report(mail)
+    assert "G001 | NO_REPLY | 0" in rep and "G002 | NO_REPLY | 0" in rep
+
+
+def test_failed_waitlist_notice_cannot_stop_the_host_headcount():
+    db, mail = setup(n=2, capacity=1)
+    real_send = mail.send
+
+    def send(to, subject, body):
+        if to == email(2) and "Waitlist" in subject:
+            raise OSError("550 refused")
+        real_send(to, subject, body)
+    mail.send = send
+    run(db, mail, 119, replies={5: [(1, "yes")], 6: [(2, "yes")]})
+    for m in range(120, 120 + engine.GUEST_TRIES - 1):  # the close is retried a few ticks, then given up
+        engine.tick(db, mail, fake_parse, T0 + m * MIN)
+        assert len([s for s in mail.to(HOST) if s[1].endswith("Final headcount")]) == 1  # sent once, straight away
+    engine.tick(db, mail, fake_parse, T0 + 200 * MIN)
+    assert db.execute("SELECT closed FROM events").fetchone()[0] == 1
+    assert len([s for s in mail.to(HOST) if s[1].endswith("Final headcount")]) == 1
+
+
+def test_host_emails_are_retried_until_they_go_out():
+    db, mail = setup(n=1)
+    real_send = mail.send
+    mail.fail_host = True
+
+    def send(to, subject, body):
+        if to == HOST and mail.fail_host:
+            raise OSError("Gmail down")
+        real_send(to, subject, body)
+    mail.send = send
+    run(db, mail, 125)  # window closes at 120, host email keeps failing
+    assert db.execute("SELECT closed FROM events").fetchone()[0] == 0  # not closed: still owed to the host
+    mail.fail_host = False
+    engine.tick(db, mail, fake_parse, T0 + 126 * MIN)
+    assert db.execute("SELECT closed FROM events").fetchone()[0] == 1
+    assert len([s for s in mail.to(HOST) if s[1].endswith("Final headcount")]) == 1
+
+
+def test_unreachable_inbox_does_not_stop_reminders_or_closing():
+    db, mail = setup(n=1)
+
+    def broken(after):
+        raise OSError("IMAP login failed")
+    mail.fetch = broken
+    run(db, mail, 125)
+    assert len(mail.to(email(1))) == 3  # invitation and both reminders still went out
+    assert db.execute("SELECT closed FROM events").fetchone()[0] == 1 and final_report(mail)
+
+
+def test_mail_dated_before_the_event_is_not_a_reply():
+    db, mail = setup(n=1)
+    mail.queue.append({"msg_id": "old1", "from": email(1), "subject": "Re: [EV-01] earlier thread", "body": "yes+2",
+                       "at": T0 - 3 * 3600})
+    run(db, mail, 5)
+    assert db.execute("SELECT state FROM guests").fetchone()[0] == "INVITED"
+    assert "before" in db.execute("SELECT note FROM inbox WHERE msg_id='old1'").fetchone()[0]
+
+
+def test_status_check_steps_in_when_the_loop_has_gone_quiet():
+    import app
+    from mail import DemoMail
+    path = os.path.join(tempfile.mkdtemp(), "quiet.db")
+    app.configure(True, path, DemoMail(lambda: engine.connect(path), app.clock), fake_parse)
+    c = app.app.test_client()
+    h = c.get("/api/health").json
+    assert h["ok"] and h["mode"] == "demo" and h["open_events"] == 0 and "GEMINI" not in str(h)
+    assert c.post("/api/upload", data={"f": (roster_file(n=2, window=60), "r.xlsx")}).status_code == 201
+    app.CFG["offset"] += 3 * 3600  # three hours pass and no loop ever ticked
+    s = c.get("/api/events/EV-01").json  # looking at the event is enough to close it
+    assert s["status"] == "closed" and s["final_headcount"].startswith("G001 | NO_REPLY | 0")
+    assert c.get("/api/health").json["open_events"] == 0
+
+
 def test_tick_lease_lets_one_loop_run():
     db = engine.connect(":memory:")
     assert engine.take_lease(db, T0, 280)

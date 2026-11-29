@@ -9,6 +9,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 MAX_REMINDERS = 2
+GUEST_TRIES = 10  # attempts (one per tick) at a guest's waitlist notice before giving up on it
 IST = timezone(timedelta(hours=5, minutes=30))  # Basil & Brass is in Pune; servers run on UTC
 
 # SQL here runs on both SQLite (local) and Postgres (Vercel): DOUBLE PRECISION, ON CONFLICT, no rowid.
@@ -87,17 +88,23 @@ def start_event(db, event, guests, now):
     if old and not old["closed"]:
         raise ValueError(f"Event {eid} is already collecting RSVPs until {_clock(_close_at(old))}. "
                          "Use a new event ID, or wait for it to close.")
-    with db:
-        if old:  # archive the finished run under a new ID so replies and reports never mix
-            archived = f"{eid}~{int(old['started_at'])}"
-            for table in ("events", "guests", "sent", "inbox"):
-                db.execute(f"UPDATE {table} SET event_id=? WHERE event_id=?", (archived, eid))
-        db.execute("INSERT INTO events(event_id,name,capacity,host_email,gap_min,window_min,started_at)"
-                   " VALUES(?,?,?,?,?,?,?)", (event["event_id"], event["event_name"], event["capacity"],
-                   event["host_email"].lower(), event["gap_min"], event["window_min"], now))
-        db.executemany("INSERT INTO guests(event_id,guest_id,pos,name,email,vip) VALUES(?,?,?,?,?,?)",
-                       [(event["event_id"], g["guest_id"], i, g["name"], g["email"].lower(), int(g["vip"]))
-                        for i, g in enumerate(guests)])
+    try:
+        with db:
+            if old:  # archive the finished run under a new ID so replies and reports never mix
+                archived = f"{eid}~{int(old['started_at'])}"
+                for table in ("events", "guests", "sent", "inbox"):
+                    db.execute(f"UPDATE {table} SET event_id=? WHERE event_id=?", (archived, eid))
+            db.execute("INSERT INTO events(event_id,name,capacity,host_email,gap_min,window_min,started_at)"
+                       " VALUES(?,?,?,?,?,?,?)", (event["event_id"], event["event_name"], event["capacity"],
+                       event["host_email"].lower(), event["gap_min"], event["window_min"], now))
+            db.executemany("INSERT INTO guests(event_id,guest_id,pos,name,email,vip) VALUES(?,?,?,?,?,?)",
+                           [(event["event_id"], g["guest_id"], i, g["name"], g["email"].lower(), int(g["vip"]))
+                            for i, g in enumerate(guests)])
+    except Exception:
+        if db.execute("SELECT 1 FROM events WHERE event_id=? AND closed=0", (eid,)).fetchone():
+            # two uploads of the same ID at once: the database let only one through
+            raise ValueError(f"Event {eid} is already collecting RSVPs. Use a new event ID, or wait for it to close.")
+        raise
 
 
 def _close_at(ev):
@@ -271,6 +278,8 @@ def handle_reply(db, mail, parse, msg, now):
     parsed = None
     if g is not None and (g["closed"] or msg["at"] >= _close_at(g)):
         note = "arrived after the RSVP window closed"
+    elif g is not None and msg["at"] < g["started_at"] - 120:
+        note = "dated before this event started"  # e.g. an old email from the same address, not a reply
     elif g is not None:
         try:
             parsed = parse(msg["body"])
@@ -312,40 +321,69 @@ def _apply(db, mail, g, p, at, now):
     return "unclear: clarifying email sent"
 
 
+def _attempt(db, mail, ev, key, to, subject, body, now):
+    """_send, but a failure is logged and returned (False) instead of stopping everything behind it."""
+    try:
+        _send(db, mail, ev, key, to, subject, body, now)
+        return True
+    except Exception as e:
+        print(f"[{ev['event_id']}] could not send {key} to {to}: {e!r}")
+        return False
+
+
 def _chase(db, mail, ev, now):
+    """Invitations and reminders. One guest's failing address never holds up the others."""
     for g in db.execute("SELECT * FROM guests WHERE event_id=? AND state IN ('NEW','INVITED') "
                         "AND no_contact=0 ORDER BY pos", (ev["event_id"],)).fetchall():
         if g["state"] == "NEW":
-            _send(db, mail, ev, f"{g['guest_id']}:invite", g["email"], f"Invitation: {ev['name']}",
-                  invite_text(ev, g), now)
-            _update(db, g, state="INVITED", last_sent=now)
+            if _attempt(db, mail, ev, f"{g['guest_id']}:invite", g["email"], f"Invitation: {ev['name']}",
+                        invite_text(ev, g), now):
+                _update(db, g, state="INVITED", last_sent=now)
         elif g["reminders"] < MAX_REMINDERS and now >= g["last_sent"] + ev["gap_min"] * 60:
             n = g["reminders"] + 1
-            _send(db, mail, ev, f"{g['guest_id']}:reminder{n}", g["email"], f"Reminder: please RSVP for {ev['name']}",
-                  reminder_text(ev, g, n), now)
-            _update(db, g, reminders=n, last_sent=now)
+            if _attempt(db, mail, ev, f"{g['guest_id']}:reminder{n}", g["email"],
+                        f"Reminder: please RSVP for {ev['name']}", reminder_text(ev, g, n), now):
+                _update(db, g, reminders=n, last_sent=now)
+
+
+def _meta_int(db, key):
+    row = db.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
+    return int(row[0]) if row else 0
 
 
 def close_event(db, mail, ev, now):
-    """Safe to re-run after a crash: results are recomputed the same way, sends are keyed."""
+    """Safe to re-run after a crash or outage: results are recomputed the same way, sends are keyed.
+    The host's emails (escalations, final headcount) are retried every tick until they go out.
+    A guest's waitlist notice is tried up to GUEST_TRIES times, then given up so it cannot keep
+    the event open."""
     eid = ev["event_id"]
     guests = db.execute("SELECT * FROM guests WHERE event_id=? ORDER BY pos", (eid,)).fetchall()
+    host_ok = True
     for g in guests:  # straight away, before anything else
         if g["vip"] and g["state"] in ("NEW", "INVITED"):
-            _send(db, mail, ev, f"host:escalation:{g['guest_id']}", ev["host_email"],
-                  f"ESCALATION [{g['guest_id']}]", escalation_text(ev, g), now)
+            host_ok &= _attempt(db, mail, ev, f"host:escalation:{g['guest_id']}", ev["host_email"],
+                                f"ESCALATION [{g['guest_id']}]", escalation_text(ev, g), now)
     for gid, (final, seats) in seat(guests, ev["capacity"]).items():
         with db:
             db.execute("UPDATE guests SET final=?, seats=? WHERE event_id=? AND guest_id=?",
                        (final, seats, eid, gid))
     guests = db.execute("SELECT * FROM guests WHERE event_id=? ORDER BY pos", (eid,)).fetchall()
+    guest_failed = False
     for g in guests:
         if g["final"] == "WAITLISTED" and not g["no_contact"]:
-            _send(db, mail, ev, f"{g['guest_id']}:waitlist", g["email"], f"Waitlist update: {ev['name']}",
-                  waitlist_text(ev, g), now)
-    _send(db, mail, ev, "host:final", ev["host_email"], "Final headcount", report(ev, guests), now)
-    with db:
-        db.execute("UPDATE events SET closed=1 WHERE event_id=?", (eid,))
+            guest_failed |= not _attempt(db, mail, ev, f"{g['guest_id']}:waitlist", g["email"],
+                                         f"Waitlist update: {ev['name']}", waitlist_text(ev, g), now)
+    host_ok &= _attempt(db, mail, ev, "host:final", ev["host_email"], "Final headcount", report(ev, guests), now)
+    if guest_failed:
+        key = f"close_tries:{eid}"
+        tries = _meta_int(db, key) + 1
+        with db:
+            db.execute("INSERT INTO meta VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, str(tries)))
+        if tries < GUEST_TRIES:
+            host_ok = False  # try the waitlist notices again next tick
+    if host_ok:
+        with db:
+            db.execute("UPDATE events SET closed=1 WHERE event_id=?", (eid,))
 
 
 def open_events(db):
@@ -361,6 +399,17 @@ def take_lease(db, now, seconds):
     return cur.rowcount == 1
 
 
+def renew_lease(db, now, seconds):
+    with db:
+        db.execute("UPDATE meta SET v=? WHERE k='lease'", (str(now + seconds),))
+
+
+def last_tick_age(db, now):
+    """Seconds since any loop last completed a tick (None if never)."""
+    row = db.execute("SELECT v FROM meta WHERE k='last_tick'").fetchone()
+    return None if not row else now - float(row[0])
+
+
 def release_lease(db):
     with db:
         db.execute("UPDATE meta SET v='0' WHERE k='lease'")
@@ -371,17 +420,26 @@ def tick(db, mail, parse, now):
         return  # nothing to chase: don't even log in to the inbox
     key = "last_uid:" + getattr(mail, "mailbox_id", "mailbox")  # a position in one mailbox means nothing in another
     row = db.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
-    msgs, last = mail.fetch(int(row[0]) if row else None)
+    try:
+        msgs, last = mail.fetch(int(row[0]) if row else None)
+    except Exception as e:  # inbox unreachable: reminders and closing must still happen on time
+        print(f"inbox unavailable, replies will be read on a later tick: {e!r}")
+        msgs, last = [], None
     held = False
     for msg in sorted(msgs, key=lambda m: m["at"]):
         if handle_reply(db, mail, parse, msg, now) is False:
             held = True
             break  # keep the order: this reply and everything after it are fetched again next tick
-    if not held:
+    if not held and last is not None:
         with db:
             db.execute("INSERT INTO meta VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, str(last)))
     for ev in db.execute("SELECT * FROM events WHERE closed=0").fetchall():
-        if now >= _close_at(ev):
-            close_event(db, mail, ev, now)
-        else:
-            _chase(db, mail, ev, now)
+        try:  # one event's trouble must not stop the others
+            if now >= _close_at(ev):
+                close_event(db, mail, ev, now)
+            else:
+                _chase(db, mail, ev, now)
+        except Exception as e:
+            print(f"[{ev['event_id']}] tick failed, will retry: {e!r}")
+    with db:
+        db.execute("INSERT INTO meta VALUES('last_tick', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (str(now),))

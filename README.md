@@ -26,6 +26,7 @@ never the caterer.
 | `POST /` with the file | the same page a person sees, with `400` on errors; add `?format=json` (or `Accept: application/json`) for the JSON above |
 | `GET /api/events/<event_id>` | status, every guest's state and final result, `final_headcount` text, emails sent |
 | `GET /template.xlsx` | the blank roster template |
+| `GET /api/health` | `{ok, mode, open_events, seconds_since_last_tick, reply_reader_configured}`: no secrets |
 | `GET /api/tick` | runs the RSVP loop (used internally; safe to call) |
 
 Files that aren't `.xlsx`, are over 4 MB, are missing a sheet, or have an empty guest list, a guest
@@ -48,8 +49,19 @@ A Vercel function can't stay up for 2 hours, and on the Hobby plan schedules run
 15 minutes. So `/api/tick` checks the inbox and sends what's due every 20 seconds for about
 4 minutes, then calls itself again. It keeps going while any event is open and stops when none
 are. Uploads and page views start it. A 15-minute schedule (`vercel.json`) restarts it if it ever
-stops. A database lease makes sure only one loop runs at a time, and every email is recorded
-before it's sent, so overlaps and restarts never send anything twice.
+stops. Looking at an event (the page or `/api/events/<id>`) also steps in: if no loop has ticked
+for a minute, it runs a tick right there and restarts the loop, so a due email or a final headcount
+never waits on the background loop. A database lease makes sure only one loop runs at a time, and
+every email is recorded before it's sent, so overlaps and restarts never send anything twice.
+
+### What it survives
+
+- One guest's address being refused never holds up the other guests or the host's headcount.
+- The host's emails (escalation, final headcount) are retried every cycle until they are sent.
+- Gmail's inbox being unreachable doesn't stop reminders or closing: replies are read on a later cycle.
+- The reply reader (LLM) being down or out of quota doesn't misjudge a reply: it's held and retried.
+- Names, IDs and event names are cleaned of line breaks and control characters (they would break email headers); lists over 500 guests are refused.
+- Mail dated before an event started, or after it closed, is never counted as a reply.
 
 State lives in Postgres (`DATABASE_URL`) on Vercel and in SQLite locally.
 
@@ -77,7 +89,7 @@ happen in seconds. Delete `demo.db` to start fresh.
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 20 tests: every rule on a fake clock, bad inputs, the web page and API
+.venv\Scripts\python test_all.py     # 31 tests: every rule on a fake clock, bad inputs, failures, the web page and API
 .venv\Scripts\python eval_parse.py   # 20 real-world replies against the live model (20/20 on 28 Nov 2026)
 ```
 
