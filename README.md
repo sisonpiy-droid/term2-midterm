@@ -62,6 +62,25 @@ every email is recorded before it's sent, so overlaps and restarts never send an
 - The reply reader (LLM) being down or out of quota doesn't misjudge a reply: it's held and retried.
 - Names, IDs and event names are cleaned of line breaks and control characters (they would break email headers); lists over 500 guests are refused.
 - Mail dated before an event started, or after it closed, is never counted as a reply.
+- Out-of-office auto-replies, bounces and the system's own mail are ignored, so an auto-reply can't use up a guest's one clarifying email. Replies are ordered by when they *arrived* at the inbox, not by the sender's clock.
+- A guest who answers inline, under our numbered questions, is read correctly. The example answer quoted from our own invitation never counts as theirs, and a reply with nothing of their own is "unclear".
+- One person can list several dietary needs ("vegetarian, no onion"), and a party of up to 10 plus-ones is accepted.
+- The roster's header row can sit under a title or notes (the first 15 rows are scanned), and errors name the real spreadsheet row.
+
+### Edge cases and how they are decided
+
+| Situation | Result |
+|---|---|
+| Guest says "maybe", then later gives a clear yes | Seated by the time of the clear yes, not the first email |
+| Guest says yes, then no | Declined; their seat goes to someone waitlisted; never emailed again |
+| Declined guest later says yes | Seated, but still never emailed again (not even a waitlist notice) |
+| Guest enlarges their party after saying yes | The new size counts; their place in the reply order is kept |
+| A vague follow-up ("thanks!") after a clear answer | The clear answer stands |
+| Party doesn't fit in the seats left | Waitlisted; a smaller party that replied later can still take the remaining seats |
+| VIP declined, or answered unclearly | Not escalated: only a VIP who never replied is |
+| Same person invited to two open events | Replies are matched by the `[EV-xx]` tag; an untagged reply that could belong to either is not guessed |
+| Reply arrives after the window closes, or is dated before the event started | Logged, not counted |
+| Reply reader (LLM) is down or out of quota | The reply is held and retried, never judged |
 
 State lives in Postgres (`DATABASE_URL`) on Vercel and in SQLite locally.
 
@@ -89,8 +108,8 @@ happen in seconds. Delete `demo.db` to start fresh.
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 31 tests: every rule on a fake clock, bad inputs, failures, the web page and API
-.venv\Scripts\python eval_parse.py   # 20 real-world replies against the live model (20/20 on 28 Nov 2026)
+.venv\Scripts\python test_all.py     # 41 tests: every rule on a fake clock, bad inputs, failures, the web page and API
+.venv\Scripts\python eval_parse.py   # 24 real-world replies against the live model
 ```
 
 A full demo run (sample roster, 6 replies typed in, including Hinglish and a "maybe" that was
