@@ -1,5 +1,6 @@
 """Gmail over SMTP (send) and IMAP (read replies). Needs GMAIL_USER + GMAIL_APP_PASSWORD."""
 import email
+import html
 import email.policy
 import email.utils
 import imaplib
@@ -46,6 +47,54 @@ class DemoMail:
         return self._run("SELECT dir, subject, body, at FROM demo_mail WHERE addr=? ORDER BY id", (addr,))
 
 
+AUTO_SUBJECT = re.compile(r"(?i)^\s*(re:\s*)?(automatic reply|auto[- ]?reply|autoreply|out of office|"
+                          r"undeliverable|delivery status notification|mail delivery)")
+
+
+def is_automatic(msg):
+    """Out-of-office replies, bounces and mailing-list noise are not a guest's answer."""
+    if str(msg["Auto-Submitted"] or "no").strip().lower() != "no":
+        return True
+    if msg["X-Autoreply"] or msg["X-Autorespond"] or msg["X-Failed-Recipients"]:
+        return True
+    if str(msg["Precedence"] or "").strip().lower() in ("bulk", "junk", "auto_reply", "list"):
+        return True
+    return bool(AUTO_SUBJECT.match(str(msg["Subject"] or "")))
+
+
+def arrival_time(parts):
+    """When the server received the mail (IMAP INTERNALDATE) as epoch seconds, or None. Looks in every
+    piece of the FETCH response, since a server may put it before or after the message literal."""
+    for p in parts:
+        found = imaplib.Internaldate2tuple(p[0] if isinstance(p, tuple) else p)
+        if found:
+            return time.mktime(found)
+    return None
+
+
+def read_message(raw, uid, own_address, received=None):
+    """Raw RFC822 bytes -> {msg_id, from, subject, body, at}, or None for mail that can't be a reply:
+    our own sent mail, automatic replies and bounces. `at` is when the mail ARRIVED (IMAP INTERNALDATE),
+    not the sender's Date header, which can be wrong by hours."""
+    msg = email.message_from_bytes(raw, policy=email.policy.default)
+    sender = email.utils.parseaddr(str(msg["From"] or ""))[1].lower()
+    if sender == own_address.lower() or is_automatic(msg):
+        return None
+    part = msg.get_body(preferencelist=("plain", "html"))
+    body = part.get_content() if part else ""
+    if part is not None and part.get_content_type() == "text/html":
+        body = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>", "\n", body)
+        body = html.unescape(re.sub(r"<[^>]+>", " ", body))
+    at = received
+    if at is None:
+        try:
+            at = email.utils.parsedate_to_datetime(str(msg["Date"])).timestamp()
+        except Exception:
+            at = time.time()
+    return {"msg_id": str(msg["Message-ID"] or f"uid-{uid}"), "from": sender,
+            "subject": str(msg["Subject"] or ""), "body": body, "at": at}
+
+
 class Gmail:
     def __init__(self, user=None, password=None):
         self.user = user or os.environ["GMAIL_USER"]
@@ -80,18 +129,14 @@ class Gmail:
                 return [], max(uids, default=0)
             out, last = [], after_uid
             for uid in (u for u in uids if u > after_uid):
-                raw = m.uid("FETCH", str(uid), "(RFC822)")[1][0][1]
-                msg = email.message_from_bytes(raw, policy=email.policy.default)
-                part = msg.get_body(preferencelist=("plain", "html"))
-                body = part.get_content() if part else ""
-                if part is not None and part.get_content_type() == "text/html":
-                    body = re.sub(r"<[^>]+>", " ", body)
                 try:
-                    at = email.utils.parsedate_to_datetime(msg["Date"]).timestamp()
-                except Exception:
-                    at = time.time()
-                out.append({"msg_id": msg["Message-ID"] or f"uid-{uid}",
-                            "from": email.utils.parseaddr(msg["From"] or "")[1].lower(),
-                            "subject": str(msg["Subject"] or ""), "body": body, "at": at})
+                    parts = [p for p in m.uid("FETCH", str(uid), "(INTERNALDATE RFC822)")[1] if p]
+                    raw = parts[0][1]  # the message itself is the literal of the first part
+                    received = arrival_time(parts)
+                    got = read_message(raw, uid, self.user, received)
+                    if got:
+                        out.append(got)
+                except Exception as e:  # one unreadable message must not block every reply behind it
+                    print(f"skipping unreadable message uid {uid}: {e!r}")
                 last = uid
             return out, last

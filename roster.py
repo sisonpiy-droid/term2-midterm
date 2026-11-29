@@ -147,14 +147,37 @@ def _find_sheet(wb, word, must_have):
         if word in ws.title.lower():
             return ws
     for ws in wb.worksheets:  # fall back to whichever sheet has the right headers
-        headers = {_norm(c.value) for c in next(ws.iter_rows(max_row=1), [])}
-        if must_have <= headers:
-            return ws
+        for r in ws.iter_rows(max_row=HEADER_SCAN, values_only=True):
+            if must_have <= {_norm(c) for c in r}:
+                return ws
     return None
 
 
-def _columns(ws, spec, where, errors, optional=()):
-    headers = [_norm(c.value) for c in next(ws.iter_rows(max_row=1), [])]
+HEADER_SCAN = 15  # the header row may sit under a title or a few notes
+
+
+def _table(ws, spec):
+    """(header row number, normalized headers, [(sheet row number, values)] below them). The header
+    is the first of the top rows that names at least two expected columns, so a title or notes
+    above it do no harm. Row 1 if none qualifies (the error then names what's missing)."""
+    rows = []
+    for n, r in enumerate(ws.iter_rows(values_only=True), start=1):
+        if n > MAX_SCAN_ROWS:
+            break
+        rows.append((n, r))
+
+    def score(r):
+        hs = [h for h in (_norm(c) for c in r) if h]
+        return sum(1 for names in spec.values() if any(h in names or any(h.startswith(k) for k in names) for h in hs))
+
+    for i, (n, r) in enumerate(rows[:HEADER_SCAN]):
+        if score(r) >= 2:
+            return n, [_norm(c) for c in r], rows[i + 1:]
+    first = rows[0][1] if rows else ()
+    return 1, [_norm(c) for c in first], rows[1:]
+
+
+def _columns(headers, spec, where, errors, optional=()):
     cols = {}
     for field, names in spec.items():
         hit = next((i for i, h in enumerate(headers) if h in names), None)
@@ -214,8 +237,9 @@ def load(path_or_file):
 
     event = None
     if es is not None:
-        cols = _columns(es, EVENT_COLS, "Event", errors)
-        rows = [r for r in es.iter_rows(min_row=2, values_only=True) if any(c not in (None, "") for c in r)]
+        _, headers, body = _table(es, EVENT_COLS)
+        cols = _columns(headers, EVENT_COLS, "Event", errors)
+        rows = [r for _, r in body if any(c not in (None, "") for c in r)]
         if not rows:
             errors.append("The Event sheet has no event row.")
         else:
@@ -250,18 +274,17 @@ def load(path_or_file):
 
     guests = []
     if gs is not None:
-        cols = _columns(gs, GUEST_COLS, "Guests", errors, optional={"id"})
+        header_row, headers, body = _table(gs, GUEST_COLS)
+        cols = _columns(headers, GUEST_COLS, "Guests", errors, optional={"id"})
         ids, emails = set(), set()
-        for n, r in enumerate(gs.iter_rows(min_row=2, values_only=True), start=2):
-            if n > MAX_SCAN_ROWS:
-                break
+        for n, r in body:
             g = {f: _cell(r, i) for f, i in cols.items()}
             if all(g[f] in (None, "") for f in ("id", "name", "email")):
                 continue  # blank row (a VIP value alone, e.g. a pre-filled "No", is not a guest)
             if len(guests) >= MAX_GUESTS:
                 errors.append(f"The guest list has more than {MAX_GUESTS} guests. Please split it into separate events.")
                 break
-            gid = _text(g["id"], 40) or f"G{n - 1:03}"  # blank ID: number by row
+            gid = _text(g["id"], 40) or f"G{n - header_row:03}"  # blank ID: number by row
             email = _email(g["email"])
             vip = _norm(g["vip"]) if not isinstance(g["vip"], bool) else str(g["vip"]).lower()
             label = f"{gid} (row {n})"

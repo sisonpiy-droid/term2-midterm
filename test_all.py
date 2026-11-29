@@ -607,6 +607,174 @@ def test_status_check_steps_in_when_the_loop_has_gone_quiet():
     assert c.get("/api/health").json["open_events"] == 0
 
 
+def test_a_clear_yes_is_not_rejected_for_listing_several_dietary_needs():
+    import parse
+    # me and my wife, both vegetarian, no onion, no garlic: 4 entries for a party of 2
+    raw = {"attending": "yes", "plus_ones": 1, "dietary": ["vegetarian", "vegetarian", "no onion", "no garlic"],
+           "stop_emails": False}
+    assert parse.clean(raw)["attending"] == "yes" and len(parse.clean(raw)["dietary"]) == 4
+    assert parse.clean({**raw, "plus_ones": 8})["plus_ones"] == 8            # a real corporate party
+    assert parse.clean({**raw, "plus_ones": 11})["attending"] == "unclear"   # absurd: ask again
+    assert parse.clean({**raw, "plus_ones": -1})["attending"] == "unclear"
+    assert parse.clean({"attending": "maybe"})["attending"] == "unclear"
+    assert parse.clean({"attending": "yes", "plus_ones": "two", "dietary": [], "stop_emails": False})["attending"] == "unclear"
+
+
+def test_inline_answers_under_our_questions_are_not_thrown_away():
+    import parse
+    inline = ("On Sun, 29 Nov 2026 at 9:05 PM Basil & Brass Events <\r\nbot@gmail.com> wrote:\r\n\r\n"
+              "> 1. Will you be attending?\r\nYes, definitely\r\n> 2. Will you be bringing anyone?\r\nMy wife\r\n"
+              "> 3. Any dietary requirements?\r\nShe is vegetarian\r\n> For example: \"Yes, I will attend with my wife.\"")
+    text = parse.reader_text(inline)
+    assert "Yes, definitely" in text and "My wife" in text and "She is vegetarian" in text
+    assert "[quoted] 1. Will you be attending?" in text           # the question stays marked as ours
+    assert "On Sun" not in text                                    # the (wrapped) 'wrote:' header is dropped
+    top = "yes, with my wife\r\n\r\nOn Sun, 29 Nov 2026 at 9:05 PM Basil <bot@gmail.com> wrote:\r\n> 1. Will you be attending?"
+    assert parse.reader_text(top) == "yes, with my wife"           # normal replies read exactly as before
+    only_quote = "On Sun, 29 Nov 2026 at 9:05 PM Basil <bot@gmail.com> wrote:\r\n> 1. Will you be attending?\r\n> thanks"
+    assert parse.reader_text(only_quote) == ""                     # nothing of their own: nothing to read
+    assert parse.reader_text("   \r\n") == ""
+
+
+def _raw_mail(sender="guest@x.test", subject="Re: [EV-01] Invitation", body="yes", html=None, **headers):
+    from email.message import EmailMessage
+    m = EmailMessage()
+    m["From"], m["To"], m["Subject"], m["Message-ID"] = sender, "bot@gmail.com", subject, "<id-1@x.test>"
+    m["Date"] = "Mon, 01 Jan 2024 10:00:00 +0000"  # a wrong sender clock
+    for k, v in headers.items():
+        m[k.replace("_", "-")] = v
+    m.set_content(body)
+    if html:
+        m.add_alternative(html, subtype="html")
+    return m.as_bytes()
+
+
+def test_mailbox_ignores_auto_replies_bounces_and_its_own_mail():
+    import mail
+    ok = mail.read_message(_raw_mail(), 7, "bot@gmail.com", 1_000.0)
+    assert ok and ok["from"] == "guest@x.test" and ok["at"] == 1_000.0 and ok["msg_id"] == "<id-1@x.test>"
+    for name, raw in {
+        "out of office header": _raw_mail(Auto_Submitted="auto-replied"),
+        "autoreply header": _raw_mail(X_Autoreply="yes"),
+        "bulk": _raw_mail(Precedence="bulk"),
+        "bounce": _raw_mail(sender="mailer-daemon@x.test", X_Failed_Recipients="a@b.test"),
+        "ooo subject": _raw_mail(subject="Automatic reply: Invitation"),
+        "undeliverable": _raw_mail(subject="Undeliverable: [EV-01] Invitation"),
+        "our own mail": _raw_mail(sender="Basil & Brass <bot@gmail.com>"),
+    }.items():
+        assert mail.read_message(raw, 8, "bot@gmail.com", 1_000.0) is None, name
+    assert mail.read_message(_raw_mail(Auto_Submitted="no"), 9, "bot@gmail.com", 1.0)  # "no" means a person wrote it
+
+
+def test_mailbox_reads_html_only_replies_and_uses_arrival_time():
+    import mail
+    from email.message import EmailMessage
+    m = EmailMessage()
+    m["From"], m["Subject"], m["Date"] = "g@x.test", "Re: [EV-01] x", "Mon, 01 Jan 2024 10:00:00 +0000"
+    m.set_content("<div>Yes, I&#39;ll come<br>with my wife &amp; she is vegan</div><p>Thanks</p>", subtype="html")
+    got = mail.read_message(m.as_bytes(), 3, "bot@gmail.com", None)
+    assert "Yes, I'll come" in got["body"] and "with my wife & she is vegan" in got["body"] and "<div>" not in got["body"]
+    assert got["at"] == 1704103200.0  # no arrival time given: falls back to the Date header
+    assert mail.read_message(_raw_mail(), 4, "bot@gmail.com", 5_000.0)["at"] == 5_000.0  # arrival beats a wrong Date
+
+
+def test_arrival_time_is_found_wherever_the_server_puts_it():
+    import mail
+    want = mail.arrival_time([(b'7 (UID 7 INTERNALDATE "29-Nov-2026 21:05:11 +0000" RFC822 {10}', b"raw"), b")"])
+    assert want is not None
+    after = [(b"7 (UID 7 RFC822 {10}", b"raw"), b' INTERNALDATE "29-Nov-2026 21:05:11 +0000")']
+    assert mail.arrival_time(after) == want  # same instant whether it comes before or after the literal
+    assert mail.arrival_time([(b"7 (UID 7 RFC822 {10}", b"raw"), b")"]) is None  # then the Date header is used
+
+
+def test_roster_with_a_title_above_the_headers_and_notes_on_the_event_sheet():
+    import openpyxl
+    wb = openpyxl.Workbook()
+    gs = wb.active
+    gs.title = "Guest List"
+    gs.append(["Basil & Brass: Client Dinner guest list"])
+    gs.append([])
+    gs.append(["ID", "Name", "Email", "VIP"])
+    gs.append(["G001", "Asha Rao", "asha@x.test", "Yes"])
+    gs.append([None, "Vikram", "vikram@x.test", "No"])  # blank ID: numbered from its position under the header
+    es = wb.create_sheet("Event Details")
+    es.append(["Fill in the row below"])
+    es.append(["Event ID", "Event Name", "Venue Capacity", "Host Email", "Reminder Gap", "RSVP Window"])
+    es.append(["EV-9", "Offsite", "40 seats", "host@x.test", "15 mins", 90])
+    f = io.BytesIO()
+    wb.save(f)
+    f.seek(0)
+    ev, guests, errors, warnings = load(f)
+    assert not errors, errors
+    assert [g["guest_id"] for g in guests] == ["G001", "G002"] and guests[0]["vip"]
+    assert (ev["event_id"], ev["capacity"], ev["gap_min"], ev["window_min"]) == ("EV-9", 40, 15, 90)
+    # errors still point at the real spreadsheet row
+    wb["Guest List"].cell(5, 3).value = "not-an-email"
+    f = io.BytesIO()
+    wb.save(f)
+    f.seek(0)
+    _, _, errors, _ = load(f)
+    assert any("row 5" in e and "invalid email" in e for e in errors), errors
+
+
+def test_reply_order_is_the_first_clear_yes_and_changes_of_mind_are_honoured():
+    db, mail = setup(n=4, capacity=3)
+    run(db, mail, 130, replies={
+        5: [(1, "maybe"), (4, "no")],
+        6: [(2, "yes+1")],            # G2 replies clearly first
+        8: [(1, "yes+1"), (4, "yes+1")],  # G1's first CLEAR yes is later than G2's; G4 declined, then changed their mind
+        9: [(3, "yes")],
+        10: [(3, "no")],              # G3 says yes then no: seat freed, never emailed again
+    })
+    f = finals(db)
+    assert f["G002"] == ("ATTENDING", 2)
+    assert f["G001"] == ("WAITLISTED", 0) and f["G004"] == ("WAITLISTED", 0)  # 1 seat left: neither party of 2 fits
+    assert f["G003"] == ("DECLINED", 0)
+    assert len(mail.to(email(3))) == 1  # just the invitation
+    assert len(mail.to(email(4))) == 1  # declined, so never emailed again: not even the waitlist notice
+
+    db2, mail2 = setup(n=3, capacity=5)
+    run(db2, mail2, 130, replies={5: [(1, "yes+1")], 6: [(2, "yes")], 20: [(1, "yes+2")]})  # G1 later enlarges the party
+    assert finals(db2)["G001"] == ("ATTENDING", 3) and finals(db2)["G002"] == ("ATTENDING", 1)
+
+
+def test_a_declined_guest_who_changes_their_mind_is_seated_but_still_not_emailed():
+    db, mail = setup(n=1)
+    run(db, mail, 130, replies={5: [(1, "no")], 6: [(1, "yes+1")]})
+    assert finals(db)["G001"] == ("ATTENDING", 2)
+    assert len(mail.to(email(1))) == 1
+
+
+def test_a_vip_who_answered_is_not_escalated_only_a_silent_one_is():
+    db, mail = setup(n=4, vips=(2, 3, 4))
+    run(db, mail, 130, replies={5: [(2, "no"), (3, "maybe")], 6: [(1, "yes")]})  # G2 declined, G3 unclear, G4 silent
+    escalations = [s for _, s, _ in mail.to(HOST) if "ESCALATION" in s]
+    assert escalations == ["[EV-01] ESCALATION [G004]"], escalations
+    f = finals(db)
+    assert f["G002"][0] == "DECLINED" and f["G003"][0] == "DECLINED" and f["G004"][0] == "NO_REPLY"
+
+
+def test_two_open_events_with_the_same_guest_keep_their_replies_apart():
+    db, mail = engine.connect(":memory:"), FakeMail()
+    for eid, cap in (("EV-A", 5), ("EV-B", 5)):
+        f = roster.workbook([["G001", "Shared Guest", email(1), "No"]], [eid, "Dinner " + eid, cap, HOST, 30, 120])
+        buf = io.BytesIO()
+        f.save(buf)
+        buf.seek(0)
+        _, errors, _ = process_upload(buf, db, mail, T0)
+        assert not errors, errors
+    mail.queue.append({"msg_id": "a", "from": email(1), "subject": "Re: [EV-A] Invitation: Dinner EV-A",
+                       "body": "yes+1", "at": T0 + 5 * MIN})
+    mail.queue.append({"msg_id": "b", "from": email(1), "subject": "Re: [EV-B] Invitation: Dinner EV-B",
+                       "body": "no", "at": T0 + 6 * MIN})
+    mail.queue.append({"msg_id": "c", "from": email(1), "subject": "an untagged email", "body": "yes+2",
+                       "at": T0 + 7 * MIN})  # can't tell which event: must not guess
+    engine.tick(db, mail, fake_parse, T0 + 8 * MIN)
+    states = {r[0]: (r[1], r[2]) for r in db.execute("SELECT event_id, state, plus_ones FROM guests")}
+    assert states == {"EV-A": ("WANTS_SEAT", 1), "EV-B": ("DECLINED", 0)}, states
+    assert "cannot tell" in db.execute("SELECT note FROM inbox WHERE msg_id='c'").fetchone()[0]
+
+
 def test_tick_lease_lets_one_loop_run():
     db = engine.connect(":memory:")
     assert engine.take_lease(db, T0, 280)
