@@ -3,7 +3,7 @@
 Term 2 mid-term build (AI with Mihirr Sose). Design notes: [PLAN.md](PLAN.md).
 
 The host uploads one event's Excel roster. The system emails every guest, reads their
-free-text replies with Gemini, sends up to 2 reminders, asks once when a reply is unclear,
+free-text replies with an LLM, sends up to 2 reminders, asks once when a reply is unclear,
 seats people up to venue capacity (VIPs first, then reply order, the rest waitlisted and told), and
 when the RSVP window closes emails the host `[EV-xx] Final headcount`, plus
 `[EV-xx] ESCALATION [Gxxx]` for each VIP who never replied. It only emails guests and the host,
@@ -53,7 +53,8 @@ before it's sent, so overlaps and restarts never send anything twice.
 
 State lives in Postgres (`DATABASE_URL`) on Vercel and in SQLite locally.
 
-Vercel environment variables: `DATABASE_URL`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `GEMINI_API_KEY`.
+Vercel environment variables: `DATABASE_URL`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, and `OPENROUTER_API_KEY` and/or `GEMINI_API_KEY`.
+The reply reader tries OpenRouter first and falls back to Gemini, so one working key is enough; with neither, every reply counts as unclear.
 Without the Gmail pair the app runs in demo mode (below).
 
 ## Run locally
@@ -61,7 +62,7 @@ Without the Gmail pair the app runs in demo mode (below).
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-copy .env.example .env   # add GEMINI_API_KEY; Gmail is optional
+copy .env.example .env   # add OPENROUTER_API_KEY and/or GEMINI_API_KEY; Gmail is optional
 .venv\Scripts\python app.py
 ```
 
@@ -69,7 +70,7 @@ Open http://localhost:5000 and upload `sample_roster.xlsx` (8 guests, 2 VIPs, ca
 3-minute reminder gap, 10-minute window).
 
 **Demo mode** (no Gmail in `.env`): nothing is sent. Every guest's and the host's inbox is on the
-page, you can type a reply as any guest (Gemini reads it for real), and the `+5 / +30 / +60 /
+page, you can type a reply as any guest (the LLM reads it for real), and the `+5 / +30 / +60 /
 +120 min` buttons move the clock forward so reminders, the escalation and the final headcount
 happen in seconds. Delete `demo.db` to start fresh.
 
@@ -109,7 +110,7 @@ fit the 1 seat left, so she was waitlisted and told.
 |---|---|
 | `roster.py` | reads the .xlsx and lists everything wrong with it; builds the template |
 | `engine.py` | the whole RSVP loop (`tick()`), seating, the report; SQLite or Postgres |
-| `parse.py` | Gemini reply reader, validated into a fixed shape |
+| `parse.py` | LLM reply reader (OpenRouter, then Gemini as backup), validated into a fixed shape |
 | `mail.py` | Gmail send (SMTP) and read (IMAP), plus the demo mailbox |
 | `app.py` | the page, the JSON API, the self-restarting loop |
 | `vercel.json` | the 15-minute schedule that restarts the loop if it stops |

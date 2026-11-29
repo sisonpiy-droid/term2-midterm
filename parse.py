@@ -1,7 +1,9 @@
-"""Turn a guest's free-text reply into a fixed shape with Gemini. Anything doubtful -> unclear."""
+"""Turn a guest's free-text reply into a fixed shape with an LLM (OpenRouter, then Gemini as
+backup). Anything doubtful -> unclear."""
 import json
 import os
 import re
+import time
 import urllib.request
 
 UNCLEAR = {"attending": "unclear", "plus_ones": 0, "dietary": [], "stop_emails": False}
@@ -65,27 +67,58 @@ def clean(raw):
     return {"attending": "yes", "plus_ones": plus, "dietary": diet, "stop_emails": stop}
 
 
-def parse_reply(body):
-    text = strip_quote(body)
-    key = os.environ.get("GEMINI_API_KEY")
-    if not text or not key:
-        if not key:
-            print("GEMINI_API_KEY is not set: every reply counts as unclear")
-        return dict(UNCLEAR)
+def _post(url, headers, payload):
+    req = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json", **headers})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def _json(text):
+    """Model output -> dict, tolerating a ```json fence around it."""
+    return json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip()))
+
+
+def _openrouter(prompt):
+    """Primary. OpenRouter, OpenAI-style chat API."""
+    data = _post("https://openrouter.ai/api/v1/chat/completions",
+                 {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"]},
+                 {"model": os.environ.get("OPENROUTER_MODEL", "google/gemini-2.5-flash"), "temperature": 0,
+                  "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]})
+    return _json(data["choices"][0]["message"]["content"])
+
+
+def _gemini(prompt):
+    """Backup. Google's own Gemini API."""
     model = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    payload = {
-        "contents": [{"role": "user", "parts": [{"text": PROMPT.replace("{reply}", text)}]}],
-        "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
-                             "responseSchema": SCHEMA},
-    }
-    req = urllib.request.Request(url, json.dumps(payload).encode(), {
-        "Content-Type": "application/json", "x-goog-api-key": key})
-    for attempt in (1, 2):
-        try:
-            with urllib.request.urlopen(req, timeout=45) as r:
-                data = json.load(r)
-            return clean(json.loads(data["candidates"][0]["content"]["parts"][0]["text"]))
-        except Exception as e:  # network, quota, safety block, bad JSON: never guess
-            print(f"parse_reply attempt {attempt} failed: {e!r}")
+    data = _post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                 {"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
+                 {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                  "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
+                                       "responseSchema": SCHEMA}})
+    return _json(data["candidates"][0]["content"]["parts"][0]["text"])
+
+
+def providers():
+    """(name, function) for each key that is set, primary first."""
+    return [(n, f) for n, env, f in (("openrouter", "OPENROUTER_API_KEY", _openrouter),
+                                     ("gemini", "GEMINI_API_KEY", _gemini)) if os.environ.get(env)]
+
+
+def parse_reply(body):
+    """Primary first, backup if it fails; if both fail, one more round. Never guesses: failure = unclear."""
+    text = strip_quote(body)
+    chain = providers()
+    if not chain:
+        print("No OPENROUTER_API_KEY or GEMINI_API_KEY set: every reply counts as unclear")
+    if not text or not chain:
+        return dict(UNCLEAR)
+    prompt = PROMPT.replace("{reply}", text)
+    for round_ in (1, 2):
+        for name, call in chain:
+            try:
+                return clean(call(prompt))
+            except Exception as e:  # network, quota, safety block, bad JSON
+                print(f"parse_reply: {name} failed: {e!r}")
+        if round_ == 1:
+            time.sleep(4)  # most failures are rate limits (429): give them a moment before round 2
     return dict(UNCLEAR)

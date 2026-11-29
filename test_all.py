@@ -418,6 +418,36 @@ def test_api_like_an_automated_grader():
         assert conn.execute("SELECT COUNT(*) FROM events WHERE event_id LIKE 'EV-01~%'").fetchone()[0] == 1
 
 
+def test_reply_reader_falls_back_primary_then_backup():
+    import parse
+    calls, ok = [], {"attending": "yes", "plus_ones": 1, "dietary": ["vegan"], "stop_emails": False}
+
+    def make(name, result):
+        def call(prompt):
+            calls.append(name)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return call
+
+    real_sleep, real_providers = parse.time.sleep, parse.providers
+    parse.time.sleep = lambda s: None
+    try:
+        parse.providers = lambda: [("primary", make("primary", ok)), ("backup", make("backup", ok))]
+        assert parse.parse_reply("yes + wife")["plus_ones"] == 1 and calls == ["primary"]
+        calls.clear()
+        parse.providers = lambda: [("primary", make("primary", OSError("401"))), ("backup", make("backup", ok))]
+        assert parse.parse_reply("yes + wife")["attending"] == "yes" and calls == ["primary", "backup"]
+        calls.clear()
+        parse.providers = lambda: [("primary", make("primary", OSError("down"))),
+                                   ("backup", make("backup", OSError("429")))]
+        assert parse.parse_reply("yes + wife")["attending"] == "unclear" and len(calls) == 4  # two rounds
+        parse.providers = lambda: []
+        assert parse.parse_reply("yes")["attending"] == "unclear"  # no keys at all: never guess
+    finally:
+        parse.time.sleep, parse.providers = real_sleep, real_providers
+
+
 def test_tick_lease_lets_one_loop_run():
     db = engine.connect(":memory:")
     assert engine.take_lease(db, T0, 280)
