@@ -53,8 +53,11 @@ def process_upload(f, db, mail, now, filename=""):
         host = ((event or {}).get("host_email") or "").lower()
         if roster.EMAIL.match(host):
             eid = (event or {}).get("event_id") or "NO-EVENT-ID"
-            body = ("Your guest list was not accepted, and no guest has been emailed.\n\n"
-                    + "\n".join(f"- {e}" for e in errors) + "\n\nPlease fix the file and upload it again.")
+            problems = "\n".join(f"  - {e}" for e in errors)
+            body = (f"Hello,\n\nWe could not start RSVP collection for {eid}, because the guest list "
+                    f"has the following problems:\n\n{problems}\n\n"
+                    "No invitations have been sent to any guest. Please correct the file and upload it again.\n\n"
+                    "Warm regards,\nBasil & Brass Events")
             try:
                 mail.send(host, f"[{eid}] Roster problem: nothing was sent", body)
             except Exception:

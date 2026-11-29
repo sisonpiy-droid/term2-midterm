@@ -137,53 +137,97 @@ def _update(db, g, **fields):
 
 # ---------- emails ----------
 
+SIGNATURE = "Warm regards,\nBasil & Brass Events"
+
+QUESTIONS = (
+    "  1. Will you be attending?\n"
+    "  2. Will you be bringing anyone? If so, how many people?\n"
+    "  3. Do you, or anyone you bring, have any dietary requirements?"
+)
+EXAMPLE = 'For example: "Yes, I will attend with my wife. She is vegetarian."'
+OPT_OUT = ("If you would prefer not to receive further emails about this event, "
+           "please let us know and we will not contact you again.")
+
+
+def _dear(g):
+    return f"Dear {g['name'] or 'Guest'},"
+
+
 def invite_text(ev, g):
-    return (f"Hi {g['name'] or 'there'},\n\nYou're invited to {ev['name']}.\n\n"
-            "Please reply to this email and tell us:\n"
-            "1. Will you be attending?\n"
-            "2. Are you bringing anyone? If yes, how many people?\n"
-            "3. Any dietary requirements, for you or anyone you bring?\n\n"
-            f"Please reply by {_clock(_close_at(ev))}.\n"
-            "If you'd rather not receive these emails, just tell us and we won't write again.\n\n"
-            "Basil & Brass Events")
+    return (f"{_dear(g)}\n\n"
+            f"We would be delighted to have you join us at {ev['name']}.\n\n"
+            "To help us plan, please reply to this email and let us know:\n\n"
+            f"{QUESTIONS}\n\n{EXAMPLE}\n\n"
+            f"We would be grateful for your reply by {_clock(_close_at(ev))}. "
+            "Seating is limited, and replies received after this time cannot be included.\n\n"
+            f"{OPT_OUT}\n\n{SIGNATURE}")
 
 
 def reminder_text(ev, g, n):
-    return (f"Hi {g['name'] or 'there'},\n\nA quick reminder: we haven't heard from you about "
-            f"{ev['name']}.\n\nCould you reply with whether you're coming, how many people you're "
-            f"bringing, and any dietary requirements? RSVPs close at {_clock(_close_at(ev))}.\n\n"
-            "Basil & Brass Events")
+    intro = f"We are following up on our invitation to {ev['name']}, as we have not yet received your reply."
+    if n >= MAX_REMINDERS:
+        intro += " This is our final reminder."
+    return (f"{_dear(g)}\n\n{intro}\n\n"
+            "Could you please reply to this email and let us know:\n\n"
+            f"{QUESTIONS}\n\n{EXAMPLE}\n\n"
+            f"RSVPs close at {_clock(_close_at(ev))}.\n\n"
+            f"{OPT_OUT}\n\n{SIGNATURE}")
 
 
 def clarify_text(ev, g):
-    return (f"Hi {g['name'] or 'there'},\n\nThanks for your reply about {ev['name']}. "
-            "We couldn't tell for sure whether you'll be there.\n\n"
-            "Could you reply with a clear yes or no, how many people you're bringing, "
-            f"and any dietary requirements? If we don't have a clear answer by {_clock(_close_at(ev))}, "
-            "we'll count you as not attending.\n\nBasil & Brass Events")
+    return (f"{_dear(g)}\n\n"
+            f"Thank you for your reply regarding {ev['name']}. "
+            "Unfortunately, we were not able to tell for certain whether you will be attending.\n\n"
+            "Could you please reply once more with a clear answer to the following:\n\n"
+            "  1. Will you be attending? (yes or no)\n"
+            "  2. If yes, will you be bringing anyone, and how many people?\n"
+            "  3. Do you, or anyone you bring, have any dietary requirements?\n\n"
+            f"If we do not receive a clear answer by {_clock(_close_at(ev))}, "
+            "we will have to record you as not attending.\n\n"
+            f"{SIGNATURE}")
 
 
 def waitlist_text(ev, g):
-    return (f"Hi {g['name'] or 'there'},\n\nThank you for replying. {ev['name']} is now full, "
-            "so you are on the WAITLIST. Your seat is not confirmed.\n\n"
-            "The host will contact you directly if a seat becomes available.\n\nBasil & Brass Events")
+    return (f"{_dear(g)}\n\n"
+            f"Thank you for your reply regarding {ev['name']}.\n\n"
+            "We regret to inform you that the event has now reached full capacity, and you have been "
+            "placed on the WAITLIST. Your attendance is not confirmed at this time.\n\n"
+            "Should a seat become available, the host will contact you directly. "
+            "We appreciate your understanding.\n\n"
+            f"{SIGNATURE}")
 
 
 def escalation_text(ev, g):
-    return (f"VIP guest {g['guest_id']} ({g['name']}, {g['email']}) has not replied to the "
-            f"invitation for {ev['name']}, and the RSVP window has closed.\n\n"
-            "They are NOT counted in the final headcount. Whether to hold a seat for them is your call.")
+    return ("Hello,\n\n"
+            f"Action needed: VIP guest {g['guest_id']} has not replied to the invitation for {ev['name']}, "
+            "and the RSVP window has now closed.\n\n"
+            f"  Guest:  {g['name']} ({g['guest_id']})\n"
+            f"  Email:  {g['email']}\n"
+            f"  Event:  {ev['name']}\n\n"
+            "This guest is NOT included in the final headcount. Whether to hold a seat for them is your "
+            "decision; you may wish to contact them directly.\n\n"
+            f"{SIGNATURE}")
 
 
 def report(ev, guests):
-    """The Final headcount body. guests: rows with final, seats, dietary, in roster order."""
+    """The Final headcount body. guests: rows with final, seats, dietary, vip, in roster order.
+    The guest lines come first, exactly as the brief specifies, with the summary below them."""
     lines = [f"{g['guest_id']} | {g['final']} | {g['seats']}" for g in guests]
     diet = Counter(d for g in guests if g["final"] == "ATTENDING" for d in json.loads(g["dietary"]))
     total = sum(g["seats"] for g in guests)
+    count = lambda status: sum(1 for g in guests if g["final"] == status)
     out = "\n".join(lines) + f"\n\nTotal headcount (incl. plus-ones): {total}\n"
-    out += f"Venue capacity: {ev['capacity']}\n\nDietary requirements:\n"
-    out += "\n".join(f"{k}: {v}" for k, v in sorted(diet.items())) if diet else "none"
-    return out + "\n"
+    out += f"Venue capacity: {ev['capacity']}\n"
+    out += (f"Guests: {count('ATTENDING')} attending, {count('DECLINED')} declined, "
+            f"{count('WAITLISTED')} waitlisted, {count('NO_REPLY')} no reply\n")
+    silent_vips = [g["guest_id"] for g in guests if g["vip"] and g["final"] == "NO_REPLY"]
+    if silent_vips:
+        out += f"VIPs with no reply (see the separate ESCALATION emails): {', '.join(silent_vips)}\n"
+    out += "\nDietary requirements:\n"
+    out += "\n".join(f"{k}: {v}" for k, v in sorted(diet.items())) if diet else "None reported"
+    out += ("\n\nThis summary was generated automatically when the RSVP window closed. "
+            "No message has been sent to the caterer.\n\n" + SIGNATURE + "\n")
+    return out
 
 
 # ---------- the loop ----------
@@ -262,7 +306,7 @@ def _apply(db, mail, g, p, at, now):
         _update(db, g, state="UNCLEAR")
         return "still unclear after clarifying: not attending"
     ev = db.execute("SELECT * FROM events WHERE event_id=?", (g["event_id"],)).fetchone()
-    _send(db, mail, ev, f"{g['guest_id']}:clarify", g["email"], f"Please confirm: {ev['name']}",
+    _send(db, mail, ev, f"{g['guest_id']}:clarify", g["email"], f"Please confirm your attendance: {ev['name']}",
           clarify_text(ev, g), now)
     _update(db, g, state="CLARIFYING", clarified=1, last_sent=now)
     return "unclear: clarifying email sent"
@@ -272,12 +316,12 @@ def _chase(db, mail, ev, now):
     for g in db.execute("SELECT * FROM guests WHERE event_id=? AND state IN ('NEW','INVITED') "
                         "AND no_contact=0 ORDER BY pos", (ev["event_id"],)).fetchall():
         if g["state"] == "NEW":
-            _send(db, mail, ev, f"{g['guest_id']}:invite", g["email"], f"You're invited: {ev['name']}",
+            _send(db, mail, ev, f"{g['guest_id']}:invite", g["email"], f"Invitation: {ev['name']}",
                   invite_text(ev, g), now)
             _update(db, g, state="INVITED", last_sent=now)
         elif g["reminders"] < MAX_REMINDERS and now >= g["last_sent"] + ev["gap_min"] * 60:
             n = g["reminders"] + 1
-            _send(db, mail, ev, f"{g['guest_id']}:reminder{n}", g["email"], f"Reminder: {ev['name']}",
+            _send(db, mail, ev, f"{g['guest_id']}:reminder{n}", g["email"], f"Reminder: please RSVP for {ev['name']}",
                   reminder_text(ev, g, n), now)
             _update(db, g, reminders=n, last_sent=now)
 
@@ -297,7 +341,7 @@ def close_event(db, mail, ev, now):
     guests = db.execute("SELECT * FROM guests WHERE event_id=? ORDER BY pos", (eid,)).fetchall()
     for g in guests:
         if g["final"] == "WAITLISTED" and not g["no_contact"]:
-            _send(db, mail, ev, f"{g['guest_id']}:waitlist", g["email"], f"Waitlist: {ev['name']}",
+            _send(db, mail, ev, f"{g['guest_id']}:waitlist", g["email"], f"Waitlist update: {ev['name']}",
                   waitlist_text(ev, g), now)
     _send(db, mail, ev, "host:final", ev["host_email"], "Final headcount", report(ev, guests), now)
     with db:

@@ -74,7 +74,7 @@ def setup(**kw):
     return db, mail
 
 
-def reply(mail, n, text, at_min, subject="Re: [EV-01] You're invited: Client Dinner"):
+def reply(mail, n, text, at_min, subject="Re: [EV-01] Invitation: Client Dinner"):
     mail.queue.append({"msg_id": f"m{len(mail.sent)}-{n}-{at_min}-{text}", "from": email(n),
                        "subject": subject, "body": text, "at": T0 + at_min * MIN})
 
@@ -175,8 +175,8 @@ def test_silent_guest_gets_two_reminders_max():
     db, mail = setup(n=1)
     run(db, mail, 130)
     subjects = [s for _, s, _ in mail.to(email(1))]
-    assert subjects == ["[EV-01] You're invited: Client Dinner", "[EV-01] Reminder: Client Dinner",
-                        "[EV-01] Reminder: Client Dinner"], subjects
+    assert subjects == ["[EV-01] Invitation: Client Dinner", "[EV-01] Reminder: please RSVP for Client Dinner",
+                        "[EV-01] Reminder: please RSVP for Client Dinner"], subjects
     sent_at = [r["at"] for r in db.execute("SELECT at FROM sent WHERE to_addr=?", (email(1),))]
     assert [round((t - T0) / MIN) for t in sent_at] == [0, 30, 60]
     assert finals(db)["G001"] == ("NO_REPLY", 0)
@@ -208,8 +208,8 @@ def test_maybe_gets_one_clarifying_email_then_not_attending():
     run(db, mail, 130, replies={5: [(1, "maybe, let me check"), (2, "maybe")], 20: [(2, "still not sure")]})
     for n in (1, 2):
         subjects = [s for _, s, _ in mail.to(email(n))]
-        assert subjects == ["[EV-01] You're invited: Client Dinner",
-                            "[EV-01] Please confirm: Client Dinner"], subjects
+        assert subjects == ["[EV-01] Invitation: Client Dinner",
+                            "[EV-01] Please confirm your attendance: Client Dinner"], subjects
     assert finals(db)["G001"] == finals(db)["G002"] == ("DECLINED", 0)
 
 
@@ -252,7 +252,7 @@ def test_capacity_vip_first_then_reply_order_waitlist_told():
     assert f["G002"] == ("WAITLISTED", 0) and f["G005"] == ("WAITLISTED", 0)
     assert sum(s for _, s in f.values()) <= 5
     for n in (2, 5):
-        assert mail.to(email(n))[-1][1] == "[EV-01] Waitlist: Client Dinner"
+        assert mail.to(email(n))[-1][1] == "[EV-01] Waitlist update: Client Dinner"
         assert "WAITLIST" in mail.to(email(n))[-1][2]
     assert "Total headcount (incl. plus-ones): 5" in final_report(mail)
 
@@ -358,16 +358,16 @@ def test_web_demo_end_to_end():
     assert "No guest was emailed" in page and "no host email" in page
 
     page = c.post("/", data={"roster": (roster_file(n=3, vips=(3,), capacity=2), "r.xlsx")}).get_data(as_text=True)
-    assert "EV-01 started" in page and page.count("You&#39;re invited") >= 3  # invites already in inboxes
+    assert "EV-01 started" in page and page.count("Invitation: Client Dinner") >= 3  # invites already in inboxes
     for n, text in ((1, "will bring my wife, she's vegan"), (2, "maybe")):
         c.post("/demo/reply", data={"addr": email(n), "event_id": "EV-01", "body": text,
-                                    "subject": "[EV-01] You're invited: Client Dinner"})
+                                    "subject": "[EV-01] Invitation: Client Dinner"})
     c.post("/demo/skip", data={"minutes": 120})
     page = c.get("/").get_data(as_text=True)
     assert "G001 | ATTENDING | 2" in page and "G002 | DECLINED | 0" in page and "G003 | NO_REPLY | 0" in page
     host = [s for d, s, _, _ in app.CFG["mail"].mailbox(HOST)]
     assert host == ["[EV-01] ESCALATION [G003]", "[EV-01] Final headcount"], host
-    assert [s for d, s, _, _ in app.CFG["mail"].mailbox(email(2))][-1] == "[EV-01] Please confirm: Client Dinner"
+    assert [s for d, s, _, _ in app.CFG["mail"].mailbox(email(2))][-1] == "[EV-01] Please confirm your attendance: Client Dinner"
 
 
 def test_api_like_an_automated_grader():
