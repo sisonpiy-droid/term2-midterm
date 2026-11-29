@@ -448,6 +448,19 @@ def test_reply_reader_falls_back_primary_then_backup():
         parse.time.sleep, parse.providers = real_sleep, real_providers
 
 
+def test_mailbox_position_is_kept_per_mailbox():
+    db, mail = setup(n=1)
+    seen = []
+    mail.fetch = lambda after: (seen.append(after), ([], 77))[1]
+    engine.tick(db, mail, fake_parse, T0)
+    engine.tick(db, mail, fake_parse, T0 + MIN)
+    other = FakeMail()  # same database, different mailbox (e.g. demo -> Gmail): starts from scratch
+    other.mailbox_id = "gmail:someone@x.test"
+    other.fetch = lambda after: (seen.append(after), ([], 5))[1]
+    engine.tick(db, other, fake_parse, T0 + 2 * MIN)
+    assert seen == [None, 77, None], seen
+
+
 def test_tick_lease_lets_one_loop_run():
     db = engine.connect(":memory:")
     assert engine.take_lease(db, T0, 280)

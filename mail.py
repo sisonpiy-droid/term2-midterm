@@ -15,6 +15,8 @@ class DemoMail:
     """No real email: sent and received mail live in a table and show on the web page.
     Used when GMAIL_USER is not set, so the whole flow can be tried in a browser."""
 
+    mailbox_id = "demo"
+
     def __init__(self, connect, clock=time.time):
         self.connect, self.clock = connect, clock  # connect: () -> engine DB connection (has demo_mail)
 
@@ -48,6 +50,7 @@ class Gmail:
     def __init__(self, user=None, password=None):
         self.user = user or os.environ["GMAIL_USER"]
         self.password = (password or os.environ["GMAIL_APP_PASSWORD"]).replace(" ", "")
+        self.mailbox_id = "gmail:" + self.user.lower()
         self.smtp = None  # kept open between sends: 120 invites shouldn't mean 120 logins
 
     def send(self, to, subject, body):

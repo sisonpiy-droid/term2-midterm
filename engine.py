@@ -321,13 +321,13 @@ def release_lease(db):
 def tick(db, mail, parse, now):
     if not open_events(db):
         return  # nothing to chase: don't even log in to the inbox
-    row = db.execute("SELECT v FROM meta WHERE k='last_uid'").fetchone()
+    key = "last_uid:" + getattr(mail, "mailbox_id", "mailbox")  # a position in one mailbox means nothing in another
+    row = db.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
     msgs, last = mail.fetch(int(row[0]) if row else None)
     for msg in sorted(msgs, key=lambda m: m["at"]):
         handle_reply(db, mail, parse, msg, now)
     with db:
-        db.execute("INSERT INTO meta VALUES('last_uid', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
-                   (str(last),))
+        db.execute("INSERT INTO meta VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, str(last)))
     for ev in db.execute("SELECT * FROM events WHERE closed=0").fetchall():
         if now >= _close_at(ev):
             close_event(db, mail, ev, now)
