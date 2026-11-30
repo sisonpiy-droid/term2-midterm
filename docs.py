@@ -12,8 +12,8 @@ SPEC = {
     "source": REPO,
     "try_it": [
         "GET /template.xlsx (blank template) or GET /sample.xlsx (filled example: replace its example.com emails with inboxes you can read, because real emails are sent).",
-        "POST the .xlsx to /api/upload (multipart, any field name, or raw body). 201 means invitations are going out; 400 lists every problem and no guest is emailed.",
-        "Reply to an invitation from a guest's address, keeping the [EV-xx] in the subject (or leave the subject as it is).",
+        "POST the roster to /api/upload: the .xlsx as multipart (any field name, any filename), as the raw body or as base64; or JSON {event:{...}, guests:[...]} using the same field names. 200 means invitations are going out; 400 lists every problem and no guest is emailed. Any other address also accepts a POST.",
+        "Reply to an invitation from a guest's address by email, keeping the [EV-xx] in the subject (or leave the subject as it is). Or, with no inbox, POST {event_id, guest_id or email, body} to /api/reply: it goes through the same reader and rules.",
         "GET /api/events/<event_id> to see each guest's state, every email sent, and (after the window closes) the final headcount.",
         "A short window works: set rsvp_window_minutes to 5 and reminder_gap_minutes to 2 to see invitations, 2 reminders, the escalation and the final headcount in about 5 minutes.",
     ],
@@ -27,11 +27,12 @@ SPEC = {
                        "known, and no guest is contacted. Header spellings and values such as '120 mins' are understood."),
     },
     "endpoints": [
-        {"method": "POST", "path": "/api/upload", "does": "Upload the roster. 201 {ok, event_id, guests, closes_at, status_url, page_url} or 400 {ok:false, errors:[...]}."},
+        {"method": "POST", "path": "/api/upload", "does": "Upload the roster. 200 {ok, status:\"accepted\", event_id, guests, closes_at, status_url, page_url, warnings} or 400 {ok:false, status:\"rejected\", error, errors:[...]}. Uploading the same event ID again: identical file = no-op, different file = replaces the earlier run."},
+        {"method": "POST", "path": "/api/reply", "does": "A guest's reply over HTTP: {event_id?, guest_id or email, subject?, body}. 200 {ok, state, plus_ones, dietary, note}; 404/409 when the sender is not a guest or the reply is too early or late to count."},
         {"method": "POST", "path": "/upload, /api/events, /api/rsvp, /api/roster", "does": "Aliases of /api/upload."},
         {"method": "GET", "path": "/api/events", "does": "Every event with its status."},
-        {"method": "GET", "path": "/api/events/<event_id>/headcount", "does": "The Final headcount email body as plain text; 404 until the window closes."},
-        {"method": "GET", "path": "/api/events/<event_id>", "does": "Status, every guest's state and final result, final_headcount text, emails sent."},
+        {"method": "GET", "path": "/api/events/<event_id>/headcount", "does": "The Final headcount email body as plain text; 404 until the window closes. Also at /api/headcount/<id>, /api/events/<id>/final and /report."},
+        {"method": "GET", "path": "/api/events/<event_id>", "does": "Status, every guest's state and final result, final_headcount text, emails sent. Also at /api/event/<id>, /api/status/<id>, /status/<id>, /events/<id>.json and /api/status?event_id=<id>."},
         {"method": "GET", "path": "/api/health", "does": "Liveness: {ok, mode, open_events, seconds_since_last_tick, reply_reader_configured}. No secrets."},
         {"method": "GET", "path": "/api", "does": "This description as JSON."},
         {"method": "GET", "path": "/docs", "does": "This description as a page."},
@@ -77,7 +78,7 @@ SPEC = {
         "Uploads over about 4.5 MB are refused by the host platform before they reach the app.",
         "Times in emails are shown in IST.",
     ],
-    "tests": "python test_all.py (46 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
+    "tests": "python test_all.py (49 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
 }
 
 

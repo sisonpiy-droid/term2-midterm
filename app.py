@@ -21,6 +21,7 @@ from flask import Flask, abort, jsonify, redirect, render_template, request, sen
 import engine
 import roster
 import docs
+import intake
 import views
 from mail import DemoMail, Gmail
 from parse import parse_reply, providers
@@ -49,7 +50,13 @@ def process_upload(f, db, mail, now, filename=""):
     event, guests, errors, warnings = roster.load(f)
     if not errors:
         try:
-            engine.start_event(db, event, guests, now)
+            outcome = engine.start_event(db, event, guests, now)
+            if outcome == "duplicate":
+                warnings.append(f"{event['event_id']} is already running with this exact guest list, so nothing "
+                                "new was sent.")
+            elif outcome == "replaced":
+                warnings.append(f"The earlier run of {event['event_id']} was still collecting replies. It was "
+                                "replaced by this guest list and archived without a report.")
         except ValueError as e:
             errors.append(str(e))
     if errors:
@@ -157,10 +164,9 @@ def event_status(conn, eid):
 
 
 def upload_from_request():
-    f = next(iter(request.files.values()), None)
-    data, name = (f.read(), f.filename) if f else (request.get_data(), "")
-    if not data:
-        return None, ["No file received. Upload the guest list as an .xlsx file."], []
+    data, name, problems = intake.extract(request)
+    if problems:
+        return None, problems, []
     with LOCK, db() as conn:
         event, errors, warnings = process_upload(io.BytesIO(data), conn, CFG["mail"], clock(), name)
     if not errors:
@@ -215,8 +221,8 @@ def index():
     if request.method == "POST":
         event, errors, warnings = upload_from_request()
         started = None if errors else event["event_id"]
-        if wants_json():
-            return upload_json(event, errors, warnings)
+        if wants_json() or "text/html" not in request.headers.get("Accept", ""):
+            return upload_json(event, errors, warnings)  # a script, not a browser
     else:
         refresh()
     with db() as conn:
@@ -227,8 +233,16 @@ def index():
                            events=events, **common()), (400 if errors else 200)
 
 
+@app.get("/api/status")
+def api_status_query():
+    eid = request.args.get("event_id") or request.args.get("id") or ""
+    return api_event(eid) if eid else api_events()
+
+
 @app.get("/events/<path:eid>")
 def event_page(eid):
+    if eid.endswith(".json"):
+        return api_event(eid[:-5])
     refresh()
     with db() as conn:
         e = conn.execute("SELECT * FROM events WHERE event_id=?", (eid,)).fetchone()
@@ -248,14 +262,14 @@ def event_page(eid):
 
 def upload_json(event, errors, warnings):
     if errors:
-        return jsonify(ok=False, event_id=(event or {}).get("event_id"), errors=errors,
-                       message="Not accepted. No guest was emailed."), 400
+        return jsonify(ok=False, status="rejected", event_id=(event or {}).get("event_id"), errors=errors,
+                       error=" ".join(errors), message="Not accepted. No guest was emailed."), 400
     with db() as conn:
         status = event_status(conn, event["event_id"])
-    return jsonify(ok=True, event_id=event["event_id"], warnings=warnings, guests=len(status["guests"]),
+    return jsonify(ok=True, status="accepted", event_id=event["event_id"], warnings=warnings, guests=len(status["guests"]),
                    closes_at=status["closes_at"], status_url=f"/api/events/{event['event_id']}",
                    page_url=url_for("event_page", eid=event["event_id"]),
-                   message="Accepted. Invitations are going out."), 201
+                   message="Accepted. Invitations are going out."), 200
 
 
 @app.post("/api/upload")
@@ -276,6 +290,9 @@ def api_events():
 
 
 @app.get("/api/events/<eid>/headcount")
+@app.get("/api/events/<eid>/final")
+@app.get("/api/events/<eid>/report")
+@app.get("/api/headcount/<eid>")
 def api_headcount(eid):
     """Just the Final headcount email body, as plain text. 404 while the window is still open."""
     refresh()
@@ -287,6 +304,10 @@ def api_headcount(eid):
 
 
 @app.get("/api/events/<eid>")
+@app.get("/api/event/<eid>")
+@app.get("/api/status/<eid>")
+@app.get("/status/<eid>")
+@app.get("/api/events/<eid>/status")
 def api_event(eid):
     refresh()
     with db() as conn:
@@ -373,6 +394,64 @@ def template():
     f.seek(0)
     return send_file(f, as_attachment=True, download_name="basil_brass_guest_list.xlsx",
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.post("/api/reply")
+def api_reply():
+    """A guest's reply sent over HTTP instead of email, for scripts that cannot read an inbox. It goes through
+    exactly the same reader and rules as a reply that arrives by email."""
+    p = request.get_json(silent=True, force=True) if request.data else None
+    p = p if isinstance(p, dict) else request.form.to_dict()
+    pick = lambda *names: next((str(p[n]).strip() for n in names if p.get(n) not in (None, "")), "")
+    body, eid, gid = pick("body", "message", "text", "reply", "content"), pick("event_id", "event"), pick("guest_id", "id")
+    sender = pick("email", "from", "sender", "guest_email").lower()
+    if not body:
+        return jsonify(ok=False, error="The reply text is missing (send it as body).", errors=["The reply text is missing."]), 400
+    with LOCK, db() as conn:
+        if not sender and gid:
+            rows = conn.execute("SELECT email, event_id FROM guests WHERE guest_id=?", (gid,)).fetchall()
+            rows = [r for r in rows if not eid or r["event_id"] == eid] or []
+            if len(rows) != 1:
+                return jsonify(ok=False, error="Send the guest's email, or a guest_id and event_id that identify one guest.", errors=["Unknown guest."]), 404
+            sender, eid = rows[0]["email"], rows[0]["event_id"]
+        if not sender:
+            return jsonify(ok=False, error="Say who the reply is from (email or guest_id).", errors=["Sender missing."]), 400
+        now = clock()
+        msg = {"msg_id": f"http-{now}-{abs(hash((sender, body)))}", "from": sender,
+               "subject": pick("subject") or (f"Re: [{eid}] RSVP" if eid else "Re: RSVP"), "body": body, "at": now}
+        if engine.handle_reply(conn, CFG["mail"], CFG["parse"], msg, now) is False:
+            return jsonify(ok=False, error="The reply reader is unavailable; try again shortly.", errors=["Reader unavailable."]), 503
+        row = conn.execute("SELECT * FROM inbox WHERE msg_id=?", (msg["msg_id"],)).fetchone()
+        guest = row and conn.execute("SELECT * FROM guests WHERE event_id=? AND guest_id=?",
+                                     (row["event_id"], row["guest_id"])).fetchone()
+    if CFG["demo"]:
+        tick()
+    else:
+        wake()  # any clarifying email goes out from the loop
+    if not guest:
+        note = row["note"] if row else "not recorded"
+        return jsonify(ok=False, error=f"Reply not matched to a guest: {note}.", errors=[note]), 404
+    if row["parsed"] is None:  # matched, but too early or too late to count
+        return jsonify(ok=False, error=f"Reply not counted: {row['note']}.", errors=[row["note"]]), 409
+    return jsonify(ok=True, event_id=guest["event_id"], guest_id=guest["guest_id"], state=guest["state"],
+                   plus_ones=guest["plus_ones"], dietary=json.loads(guest["dietary"]), note=row["note"])
+
+
+@app.route("/<path:anywhere>", methods=["GET", "POST"])
+def upload_anywhere(anywhere):
+    """A script that guesses another address still reaches the upload. Never swallows a real route: those win.
+    Anything fetched (GET) that is not a real page is an ordinary 404."""
+    if request.method == "GET":
+        abort(404)
+    return upload_json(*upload_from_request())
+
+
+@app.after_request
+def open_to_scripts(resp):
+    resp.headers.setdefault("Access-Control-Allow-Origin", "*")  # no cookies, no login: safe to allow any origin
+    resp.headers.setdefault("Access-Control-Allow-Headers", "*")
+    resp.headers.setdefault("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+    return resp
 
 
 @app.get("/sample.xlsx")

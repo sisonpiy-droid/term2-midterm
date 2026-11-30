@@ -15,10 +15,10 @@ never the caterer.
 |---|---|
 | The app is up and really sending email | `GET /api/health` shows `"mode":"email","ok":true` |
 | Bad files are rejected, nobody emailed | `POST` a `.csv`, an empty file or a roster without a host email to `/api/upload`: `400` with a plain-language `errors` list |
-| A good file starts the run | Download `/sample.xlsx`, replace the example emails with inboxes you can read, `POST` it: `201`, invitations arrive with subject `[EV-xx] Invitation: ...` |
+| A good file starts the run | Download `/sample.xlsx`, replace the example emails with inboxes you can read, `POST` it: `200`, invitations arrive with subject `[EV-xx] Invitation: ...` |
 | Replies are understood | Reply to an invitation in your own words; `GET /api/events/<id>` shows the state, plus-ones and dietary needs it read |
 | Reminders, clarifying email, waitlist, escalation, final headcount | Use a short window (`reminder_gap_minutes` 2, `rsvp_window_minutes` 5) and watch the host inbox; the final email has one `G001 \| ATTENDING \| 2` line per guest |
-| Every rule is tested | `python test_all.py` (46 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
+| Every rule is tested | `python test_all.py` (49 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
 
 Machine-readable description of all of this: `/api` (JSON), `/llms.txt` (plain text), `/docs` (page).
 Live check on 30 Nov 2026: bad files rejected with nothing sent; a 4-guest event ran on production
@@ -50,7 +50,8 @@ Guests get a branded HTML email with a plain-text version alongside it. The host
 
 | Request | Response |
 |---|---|
-| `POST /api/upload` with the .xlsx as multipart form data (any field name) or as the raw body | `201 {"ok": true, "event_id", "guests", "closes_at", "status_url"}`, or `400 {"ok": false, "errors": [...]}` |
+| `POST /api/upload` with the .xlsx as multipart form data (any field name, any filename), as the raw body, or as base64; or JSON `{"event": {...}, "guests": [...]}` | `200 {"ok": true, "status": "accepted", "event_id", "guests", "closes_at", "status_url", "warnings"}`, or `400 {"ok": false, "status": "rejected", "error", "errors": [...]}`. Also accepted at `/upload`, `/api/events`, `/api/rsvp`, `/api/roster`, `/` (from a script) and, for a script that guesses wrong, any other path. |
+| `POST /api/reply` with `{event_id, guest_id or email, body}` | A reply sent over HTTP, read by the same reader under the same rules as an emailed one: `{ok, state, plus_ones, dietary, note}` |
 | `POST /` with the file | the same page a person sees, with `400` on errors; add `?format=json` (or `Accept: application/json`) for the JSON above |
 | `GET /api/events/<event_id>` | status, every guest's state and final result, `final_headcount` text, emails sent |
 | `GET /template.xlsx`, `GET /sample.xlsx` | the blank template; a filled example (replace its emails before uploading: real emails are sent) |
@@ -137,7 +138,7 @@ happen in seconds. Delete `demo.db` to start fresh.
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 46 tests: every rule on a fake clock, bad inputs, failures, the web page and API
+.venv\Scripts\python test_all.py     # 49 tests: every rule on a fake clock, bad inputs, failures, the web page and API
 .venv\Scripts\python eval_parse.py   # 24 real-world replies against the live model
 ```
 
@@ -187,8 +188,9 @@ fit the 1 seat left, so she was waitlisted and told.
 - A later clear reply overrides an earlier one. A vague follow-up ("thanks!") doesn't undo a clear one.
 - Reply order is the time of the guest's first clear yes.
 - Replies after the window closes are logged and ignored.
-- Uploading an event ID that is still collecting RSVPs is refused. Once it has closed, the same
-  ID can be uploaded again as a fresh run (the old run is kept, archived).
+- Uploading an event ID again is always accepted. The very same file while the event runs changes
+  nothing and emails nobody twice. A different file replaces the earlier run, which is archived
+  without a report. After a close, the same ID starts a fresh run and the old one is kept, archived.
 - A window shorter than the reminder gap is allowed, with a warning that no reminders will go out.
 - Times in emails are shown in IST.
 

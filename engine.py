@@ -3,6 +3,7 @@
 tick() is the whole system. app.py calls it every 20 s with a clock value, a mailbox and a
 reply parser, so tests can run a 2-hour event in milliseconds with fakes.
 """
+import hashlib
 import json
 import sqlite3
 from collections import Counter
@@ -81,17 +82,22 @@ def connect(url="rsvp.db"):
 
 
 def start_event(db, event, guests, now):
-    """Store a validated roster. Invites go out on the next tick.
-    The same event ID can be uploaded again once its earlier run has closed (e.g. a re-test)."""
+    """Store a validated roster. Invites go out on the next tick. Returns "new", "replaced" or "duplicate".
+    The same event ID can be uploaded again at any time (e.g. a re-test): the very same roster while it is
+    still running changes nothing and emails nobody twice; a different roster starts a fresh run and the
+    earlier one is archived without a report, so replies and reports never mix."""
     eid = event["event_id"]
     old = db.execute("SELECT * FROM events WHERE event_id=?", (eid,)).fetchone()
+    fp = hashlib.sha256(json.dumps([event, guests], sort_keys=True, default=str).encode()).hexdigest()
     if old and not old["closed"]:
-        raise ValueError(f"Event {eid} is already collecting RSVPs until {_clock(_close_at(old))}. "
-                         "Use a new event ID, or wait for it to close.")
+        same = db.execute("SELECT v FROM meta WHERE k=?", (f"roster:{eid}",)).fetchone()
+        if same and same["v"] == fp:
+            return "duplicate"
     try:
         with db:
-            if old:  # archive the finished run under a new ID so replies and reports never mix
+            if old:  # archive the earlier run under a new ID so replies and reports never mix
                 archived = f"{eid}~{int(old['started_at'])}"
+                db.execute("UPDATE events SET closed=1 WHERE event_id=?", (eid,))  # superseded: no report
                 for table in ("events", "guests", "sent", "inbox"):
                     db.execute(f"UPDATE {table} SET event_id=? WHERE event_id=?", (archived, eid))
             db.execute("INSERT INTO events(event_id,name,capacity,host_email,gap_min,window_min,started_at)"
@@ -100,6 +106,9 @@ def start_event(db, event, guests, now):
             db.executemany("INSERT INTO guests(event_id,guest_id,pos,name,email,vip) VALUES(?,?,?,?,?,?)",
                            [(event["event_id"], g["guest_id"], i, g["name"], g["email"].lower(), int(g["vip"]))
                             for i, g in enumerate(guests)])
+            db.execute("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                       (f"roster:{eid}", fp))
+        return "replaced" if old and not old["closed"] else "new"
     except Exception:
         if db.execute("SELECT 1 FROM events WHERE event_id=? AND closed=0", (eid,)).fetchone():
             # two uploads of the same ID at once: the database let only one through

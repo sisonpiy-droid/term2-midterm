@@ -13,6 +13,7 @@ from roster import load
 HOST, CATERER = "host@bb.test", "caterer@food.test"
 T0 = 1_000_000.0
 MIN = 60
+BROWSER = {"Accept": "text/html,application/xhtml+xml"}
 
 
 class FakeMail:
@@ -123,10 +124,10 @@ def test_bad_files():
         assert len(mail.to(HOST)) == int(expect_host_mail), (name, mail.sent)
         if expect_host_mail:
             assert mail.to(HOST)[0][1].startswith("[EV-01] Roster problem"), name
-    # same file uploaded twice is refused the second time
+    # the same file uploaded twice is accepted as a harmless repeat (see the same-ID test below)
     db, mail = setup()
-    _, errors, _ = process_upload(roster_file(), db, mail, T0)
-    assert errors and "already" in errors[0]
+    _, errors, warnings = process_upload(roster_file(), db, mail, T0)
+    assert not errors and "already running" in " ".join(warnings)
     # a good file loads cleanly, with loose header spellings and Excel booleans
     ev, guests, errors, warnings = load(roster_file(vips=(2,), window=180))
     assert not errors and len(guests) == 4 and guests[1]["vip"] and ev["capacity"] == 50
@@ -354,10 +355,10 @@ def test_web_demo_end_to_end():
     _, _, errors, _ = load(io.BytesIO(tpl.data))
     assert "The guest list is empty." in errors and "The Event sheet has no event row." in errors
 
-    page = c.post("/", data={"roster": (roster_file(host=None), "r.xlsx")}).get_data(as_text=True)
+    page = c.post("/", data={"roster": (roster_file(host=None), "r.xlsx")}, headers=BROWSER).get_data(as_text=True)
     assert "No guest was emailed" in page and "no host email" in page
 
-    page = c.post("/", data={"roster": (roster_file(n=3, vips=(3,), capacity=2), "r.xlsx")}).get_data(as_text=True)
+    page = c.post("/", data={"roster": (roster_file(n=3, vips=(3,), capacity=2), "r.xlsx")}, headers=BROWSER).get_data(as_text=True)
     assert "EV-01 started" in page and "/events/EV-01" in page
     ev_page = c.get("/events/EV-01")
     assert ev_page.status_code == 200
@@ -409,8 +410,9 @@ def test_api_like_an_automated_grader():
 
     # a good upload, any form field name; the same file on "/" with ?format=json works too
     r = post(roster_file(n=3, vips=(3,), capacity=2), field="roster")
-    assert r.status_code == 201 and r.json["ok"] and r.json["guests"] == 3, r.json
-    assert post(roster_file(n=3)).status_code == 400  # same event ID while still open
+    assert r.status_code == 200 and r.json["ok"] and r.json["guests"] == 3, r.json
+    dup = post(roster_file(n=3, vips=(3,), capacity=2))  # the very same file again while it runs
+    assert dup.status_code == 200 and "already running" in " ".join(dup.json["warnings"]), dup.json
     s = c.get(r.json["status_url"]).json
     assert s["status"] == "collecting" and len(s["emails_sent"]) == 3
     c.post("/demo/skip", data={"minutes": 121})
@@ -421,7 +423,7 @@ def test_api_like_an_automated_grader():
 
     # re-running the same event ID after it closed starts a fresh run (old one archived)
     r = c.post("/?format=json", data={"x": (roster_file(n=2), "r.xlsx")})
-    assert r.status_code == 201, r.json
+    assert r.status_code == 200, r.json
     s = c.get("/api/events/EV-01").json
     assert s["status"] == "collecting" and len(s["guests"]) == 2
     with closing(engine.connect(path)) as conn:
@@ -610,7 +612,7 @@ def test_status_check_steps_in_when_the_loop_has_gone_quiet():
     c = app.app.test_client()
     h = c.get("/api/health").json
     assert h["ok"] and h["mode"] == "demo" and h["open_events"] == 0 and "GEMINI" not in str(h)
-    assert c.post("/api/upload", data={"f": (roster_file(n=2, window=60), "r.xlsx")}).status_code == 201
+    assert c.post("/api/upload", data={"f": (roster_file(n=2, window=60), "r.xlsx")}).status_code == 200
     app.CFG["offset"] += 3 * 3600  # three hours pass and no loop ever ticked
     s = c.get("/api/events/EV-01").json  # looking at the event is enough to close it
     assert s["status"] == "closed" and s["final_headcount"].startswith("G001 | NO_REPLY | 0")
@@ -892,13 +894,134 @@ def test_every_upload_alias_works_and_the_headcount_has_its_own_address():
     c = app.app.test_client()
     for i, url in enumerate(["/upload", "/api/events", "/api/rsvp", "/api/roster", "/api/upload"]):
         r = c.post(url, data={"file": (roster_file(n=2), "roster.xlsx")})
-        assert r.status_code == (201 if i == 0 else 400), (url, r.status_code)  # same event ID is refused the 2nd time
-        assert r.get_json()["ok"] is (i == 0)
+        assert r.status_code == 200 and r.get_json()["ok"], (url, r.status_code)  # a repeat is a harmless no-op
         r = c.post(url, data={"file": (io.BytesIO(b"nope"), "x.csv")})
         assert r.status_code == 400 and r.get_json()["errors"]
     assert c.get("/api/events").get_json()["events"][0]["event_id"] == "EV-01"
     assert c.get("/api/events/EV-01/headcount").status_code == 404   # window still open
     assert c.get("/api/events/NOPE/headcount").status_code == 404
+
+
+def test_any_way_of_sending_the_roster_works_and_a_bad_one_is_explained():
+    import base64
+    import app
+    from mail import DemoMail
+
+    def fresh():
+        path = os.path.join(tempfile.mkdtemp(), "intake.db")
+        app.configure(True, path, DemoMail(lambda: engine.connect(path), app.clock), fake_parse)
+        return app.app.test_client()
+
+    blob = lambda: roster_file(n=2).getvalue()
+    event = {"event_id": "EV-01", "event_name": "Dinner", "venue_capacity": 10, "host_email": HOST,
+             "reminder_gap_minutes": 15, "rsvp_window_minutes": 60}
+    guests = [{"guest_id": "G001", "name": "A", "email": "a@x.test", "vip": "Yes"},
+              {"guest_id": "G002", "name": "B", "email": "b@x.test", "vip": False}]
+    ok = {
+        "multipart, odd field name": lambda c: c.post("/api/upload", data={"anything": (io.BytesIO(blob()), "r.xlsx")}),
+        "multipart, wrong extension": lambda c: c.post("/api/upload", data={"file": (io.BytesIO(blob()), "r.dat")}),
+        "multipart, no filename": lambda c: c.post("/api/upload", data={"file": (io.BytesIO(blob()), "")}),
+        "raw body": lambda c: c.post("/api/upload", data=blob(), content_type="application/octet-stream"),
+        "base64 in json": lambda c: c.post("/api/upload", json={"file": base64.b64encode(blob()).decode()}),
+        "base64 as body": lambda c: c.post("/upload", data=base64.b64encode(blob()), content_type="text/plain"),
+        "nested json": lambda c: c.post("/api/upload", json={"event": event, "guests": guests}),
+        "flat json": lambda c: c.post("/api/upload", json={**event, "guests": guests}),
+        "json, other spellings": lambda c: c.post("/api/upload", json={
+            "Event": {"id": "EV-01", "name": "Dinner", "capacity": "10", "host": HOST,
+                      "reminder_gap": "15 mins", "rsvp_window": 60},
+            "Guests": [{"ID": "G001", "Name": "A", "Email": "a@x.test", "VIP": True}]}),
+        "json rows with a header": lambda c: c.post("/api/upload", json={**event, "guests": [
+            ["guest_id", "name", "email", "vip"], ["G001", "A", "a@x.test", "Yes"]]}),
+        "json as form fields": lambda c: c.post("/api/upload", data={"event": json.dumps(event),
+                                                                     "guests": json.dumps(guests)}),
+        "any other address": lambda c: c.post("/some/other/path", data={"f": (io.BytesIO(blob()), "r.xlsx")}),
+        "the home address, from a script": lambda c: c.post("/", data={"f": (io.BytesIO(blob()), "r.xlsx")}),
+    }
+    for label, send in ok.items():
+        r = send(fresh())
+        assert r.status_code == 200 and r.get_json()["ok"] and r.get_json()["event_id"] == "EV-01", \
+            (label, r.status_code, r.get_data(as_text=True)[:200])
+    browser = fresh().post("/", data={"f": (io.BytesIO(blob()), "r.xlsx")}, headers={"Accept": "text/html"})
+    assert browser.mimetype == "text/html"
+
+    bad = {
+        "empty": lambda c: c.post("/api/upload"),
+        "csv": lambda c: c.post("/api/upload", data={"f": (io.BytesIO(b"id,name\n1,a"), "g.csv")}),
+        "text": lambda c: c.post("/api/upload", data=b"hello there", content_type="text/plain"),
+        "json nonsense": lambda c: c.post("/api/upload", data=b"{not json", content_type="application/json"),
+        "json without guests": lambda c: c.post("/api/upload", json={"event": event}),
+        "json without event": lambda c: c.post("/api/upload", json=guests),
+        "json, no host": lambda c: c.post("/api/upload", json={"event": {**event, "host_email": ""}, "guests": guests}),
+        "json, bad email": lambda c: c.post("/api/upload", json={"event": event, "guests": [{**guests[0], "email": "nope"}]}),
+        "json, deep nonsense": lambda c: c.post("/api/upload", json={"event": event, "guests": [{"name": {"x": [1]}, "email": []}]}),
+        "json, number": lambda c: c.post("/api/upload", json=5),
+        "json, null": lambda c: c.post("/api/upload", data=b"null", content_type="application/json"),
+        "zip that is not a workbook": lambda c: c.post("/api/upload", data=b"PK\x03\x04junk"),
+    }
+    for label, send in bad.items():
+        c = fresh()
+        r = send(c)
+        j = r.get_json()
+        assert r.status_code == 400 and j["ok"] is False and j["errors"] and j["error"], \
+            (label, r.status_code, r.get_data(as_text=True)[:200])
+        assert c.get("/api/events/EV-01").status_code == 404  # nothing was started
+    assert c.get("/api/health").status_code == 200  # still running after all of that
+    assert c.options("/api/upload").status_code in (200, 204)
+    assert c.get("/api/health").headers["Access-Control-Allow-Origin"] == "*"
+
+
+def test_status_and_headcount_answer_on_every_common_address_and_replies_work_over_http():
+    import app
+    from mail import DemoMail
+    path = os.path.join(tempfile.mkdtemp(), "reply.db")
+    app.configure(True, path, DemoMail(lambda: engine.connect(path), app.clock), fake_parse)
+    c = app.app.test_client()
+    assert c.post("/api/upload", data={"f": (roster_file(n=3, capacity=2, gap=30, window=60), "r.xlsx")}).status_code == 200
+    for url in ("/api/events/EV-01", "/api/event/EV-01", "/api/status/EV-01", "/status/EV-01", "/events/EV-01.json",
+                "/api/events/EV-01/status", "/api/status?event_id=EV-01"):
+        r = c.get(url)
+        assert r.status_code == 200 and r.get_json()["event_id"] == "EV-01", url
+    # replies over HTTP take the same road as email
+    r = c.post("/api/reply", json={"event_id": "EV-01", "guest_id": "G001", "body": "yes+1"})
+    assert r.status_code == 200 and r.get_json()["state"] == "WANTS_SEAT" and r.get_json()["plus_ones"] == 1, r.get_json()
+    r = c.post("/api/reply", json={"from": "G2@Guest.test", "subject": "Re: [EV-01] Invitation", "body": "no"})
+    assert r.status_code == 200 and r.get_json()["state"] == "DECLINED", r.get_json()
+    for bad in ({"body": "yes"}, {"guest_id": "G001"}, {"email": "stranger@x.test", "body": "yes"},
+                {"guest_id": "G999", "body": "yes"}, {"guest_id": "G001", "event_id": "NOPE", "body": "yes"}):
+        r = c.post("/api/reply", json=bad)
+        assert r.status_code in (400, 404) and r.get_json()["ok"] is False and r.get_json()["error"], bad
+    for url in ("/api/events/EV-01/headcount", "/api/headcount/EV-01", "/api/events/EV-01/final"):
+        assert c.get(url).status_code == 404, url  # still collecting
+    app.CFG["offset"] += 130 * MIN  # past the close
+    app.tick()
+    r = c.get("/api/events/EV-01/headcount")
+    text = r.get_data(as_text=True)
+    assert r.status_code == 200 and r.mimetype == "text/plain" and text.startswith("G001 | ATTENDING | 2"), text[:80]
+    assert c.get("/api/headcount/EV-01").get_data(as_text=True) == text
+    late = c.post("/api/reply", json={"guest_id": "G003", "event_id": "EV-01", "body": "yes"})
+    assert late.status_code in (404, 409) and late.get_json()["ok"] is False  # after the close it is logged, not counted
+
+
+def test_uploading_the_same_event_id_again_never_duplicates_or_mixes_runs():
+    db, mail = setup(n=3, vips=(3,), capacity=2)
+    engine.tick(db, mail, fake_parse, T0)  # invitations go out
+    n_sent = len(mail.sent)
+    assert n_sent == 3
+    same = process_upload(roster_file(n=3, vips=(3,), capacity=2), db, mail, T0 + 60)
+    assert not same[1] and "already running" in " ".join(same[2])            # identical file: a no-op
+    engine.tick(db, mail, fake_parse, T0 + 60)
+    assert len(mail.sent) == n_sent                                          # nobody emailed twice
+    mail.queue.append({"msg_id": "old", "from": email(1), "subject": "Re: [EV-01] Invitation",
+                       "body": "yes", "at": T0 + 70})
+    engine.tick(db, mail, fake_parse, T0 + 70)
+    other = process_upload(roster_file(n=2, capacity=5), db, mail, T0 + 120)  # a different roster, same ID
+    assert not other[1] and "replaced" in " ".join(other[2])
+    rows = db.execute("SELECT event_id, closed FROM events ORDER BY started_at").fetchall()
+    assert [(r[0].startswith("EV-01~"), r[1]) for r in rows] == [(True, 1), (False, 0)]  # old one archived, closed
+    assert db.execute("SELECT COUNT(*) FROM guests WHERE event_id='EV-01'").fetchone()[0] == 2
+    run(db, mail, 400, start_min=3)
+    reports = [s for _, s, _ in mail.sent if s.endswith("Final headcount")]
+    assert len(reports) == 1                                                 # only the live run reports
 
 
 if __name__ == "__main__":
