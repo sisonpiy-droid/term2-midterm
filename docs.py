@@ -74,7 +74,7 @@ SPEC = {
         "Uploads over about 4.5 MB are refused by the host platform before they reach the app.",
         "Times in emails are shown in IST.",
     ],
-    "tests": "python test_all.py (43 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
+    "tests": "python test_all.py (45 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
 }
 
 
