@@ -884,6 +884,23 @@ def test_the_briefs_own_example_file_loads_exactly_as_given():
         assert [c.value for c in src["Event"][1]][:6][2] == "venue_capacity"
 
 
+def test_every_upload_alias_works_and_the_headcount_has_its_own_address():
+    import app
+    from mail import DemoMail
+    path = os.path.join(tempfile.mkdtemp(), "alias.db")
+    app.configure(True, path, DemoMail(lambda: engine.connect(path), app.clock), fake_parse)
+    c = app.app.test_client()
+    for i, url in enumerate(["/upload", "/api/events", "/api/rsvp", "/api/roster", "/api/upload"]):
+        r = c.post(url, data={"file": (roster_file(n=2), "roster.xlsx")})
+        assert r.status_code == (201 if i == 0 else 400), (url, r.status_code)  # same event ID is refused the 2nd time
+        assert r.get_json()["ok"] is (i == 0)
+        r = c.post(url, data={"file": (io.BytesIO(b"nope"), "x.csv")})
+        assert r.status_code == 400 and r.get_json()["errors"]
+    assert c.get("/api/events").get_json()["events"][0]["event_id"] == "EV-01"
+    assert c.get("/api/events/EV-01/headcount").status_code == 404   # window still open
+    assert c.get("/api/events/NOPE/headcount").status_code == 404
+
+
 if __name__ == "__main__":
     tests = [(k, v) for k, v in dict(globals()).items() if k.startswith("test_")]
     for name, fn in tests:

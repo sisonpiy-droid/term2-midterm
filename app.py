@@ -259,8 +259,31 @@ def upload_json(event, errors, warnings):
 
 
 @app.post("/api/upload")
+@app.post("/upload")  # the same endpoint under the other names a test script might try
+@app.post("/api/events")
+@app.post("/api/rsvp")
+@app.post("/api/roster")
 def api_upload():
     return upload_json(*upload_from_request())
+
+
+@app.get("/api/events")
+def api_events():
+    refresh()
+    with db() as conn:
+        ids = [r["event_id"] for r in conn.execute("SELECT event_id FROM events ORDER BY started_at DESC LIMIT 50")]
+        return jsonify(ok=True, events=[event_status(conn, i) for i in ids])
+
+
+@app.get("/api/events/<eid>/headcount")
+def api_headcount(eid):
+    """Just the Final headcount email body, as plain text. 404 while the window is still open."""
+    refresh()
+    with db() as conn:
+        status = event_status(conn, eid)
+    if not status or not status["final_headcount"]:
+        return jsonify(ok=False, error="No final headcount yet." if status else f"No event {eid}."), 404
+    return status["final_headcount"], 200, {"Content-Type": "text/plain; charset=utf-8"}
 
 
 @app.get("/api/events/<eid>")

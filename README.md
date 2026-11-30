@@ -18,7 +18,7 @@ never the caterer.
 | A good file starts the run | Download `/sample.xlsx`, replace the example emails with inboxes you can read, `POST` it: `201`, invitations arrive with subject `[EV-xx] Invitation: ...` |
 | Replies are understood | Reply to an invitation in your own words; `GET /api/events/<id>` shows the state, plus-ones and dietary needs it read |
 | Reminders, clarifying email, waitlist, escalation, final headcount | Use a short window (`reminder_gap_minutes` 2, `rsvp_window_minutes` 5) and watch the host inbox; the final email has one `G001 \| ATTENDING \| 2` line per guest |
-| Every rule is tested | `python test_all.py` (45 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
+| Every rule is tested | `python test_all.py` (46 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
 
 Machine-readable description of all of this: `/api` (JSON), `/llms.txt` (plain text), `/docs` (page).
 Live check on 30 Nov 2026: bad files rejected with nothing sent; a 4-guest event ran on production
@@ -137,7 +137,7 @@ happen in seconds. Delete `demo.db` to start fresh.
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 45 tests: every rule on a fake clock, bad inputs, failures, the web page and API
+.venv\Scripts\python test_all.py     # 46 tests: every rule on a fake clock, bad inputs, failures, the web page and API
 .venv\Scripts\python eval_parse.py   # 24 real-world replies against the live model
 ```
 

@@ -28,6 +28,9 @@ SPEC = {
     },
     "endpoints": [
         {"method": "POST", "path": "/api/upload", "does": "Upload the roster. 201 {ok, event_id, guests, closes_at, status_url, page_url} or 400 {ok:false, errors:[...]}."},
+        {"method": "POST", "path": "/upload, /api/events, /api/rsvp, /api/roster", "does": "Aliases of /api/upload."},
+        {"method": "GET", "path": "/api/events", "does": "Every event with its status."},
+        {"method": "GET", "path": "/api/events/<event_id>/headcount", "does": "The Final headcount email body as plain text; 404 until the window closes."},
         {"method": "GET", "path": "/api/events/<event_id>", "does": "Status, every guest's state and final result, final_headcount text, emails sent."},
         {"method": "GET", "path": "/api/health", "does": "Liveness: {ok, mode, open_events, seconds_since_last_tick, reply_reader_configured}. No secrets."},
         {"method": "GET", "path": "/api", "does": "This description as JSON."},
@@ -74,7 +77,7 @@ SPEC = {
         "Uploads over about 4.5 MB are refused by the host platform before they reach the app.",
         "Times in emails are shown in IST.",
     ],
-    "tests": "python test_all.py (45 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
+    "tests": "python test_all.py (46 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
 }
 
 
