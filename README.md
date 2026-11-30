@@ -17,8 +17,8 @@ never the caterer.
 | Bad files are rejected, nobody emailed | `POST` a `.csv`, an empty file or a roster without a host email to `/api/upload`: `400` with a plain-language `errors` list |
 | A good file starts the run | Download `/sample.xlsx`, replace the example emails with inboxes you can read, `POST` it: `201`, invitations arrive with subject `[EV-xx] Invitation: ...` |
 | Replies are understood | Reply to an invitation in your own words; `GET /api/events/<id>` shows the state, plus-ones and dietary needs it read |
-| Reminders, clarifying email, waitlist, escalation, final headcount | Use a short window (Reminder Gap 2, RSVP Window 5) and watch the host inbox; the final email has one `G001 \| ATTENDING \| 2` line per guest |
-| Every rule is tested | `python test_all.py` (44 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
+| Reminders, clarifying email, waitlist, escalation, final headcount | Use a short window (`reminder_gap_minutes` 2, `rsvp_window_minutes` 5) and watch the host inbox; the final email has one `G001 \| ATTENDING \| 2` line per guest |
+| Every rule is tested | `python test_all.py` (45 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
 
 Machine-readable description of all of this: `/api` (JSON), `/llms.txt` (plain text), `/docs` (page).
 Live check on 30 Nov 2026: bad files rejected with nothing sent; a 4-guest event ran on production
@@ -137,7 +137,7 @@ happen in seconds. Delete `demo.db` to start fresh.
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 44 tests: every rule on a fake clock, bad inputs, failures, the web page and API
+.venv\Scripts\python test_all.py     # 45 tests: every rule on a fake clock, bad inputs, failures, the web page and API
 .venv\Scripts\python eval_parse.py   # 24 real-world replies against the live model
 ```
 
@@ -194,8 +194,9 @@ fit the 1 seat left, so she was waitlisted and told.
 
 ## Known limits
 
-- The loader accepts common header spellings ("Guest ID", "Email", "VIP", "Venue Capacity",
-  "Host Email", "Reminder Gap (mins)", "RSVP Window (mins)"…). Check it against the official template.
+- The template uses the brief's own headers (`guest_id, name, email, vip` and `event_id, event_name,
+  venue_capacity, host_email, reminder_gap_minutes, rsvp_window_minutes`). The loader also accepts
+  common other spellings ("Guest ID", "Venue Capacity", "RSVP Window (mins)"…).
 - If the app stops between recording an email and Gmail accepting it, that one email is lost
   rather than sent twice.
 - Gmail allows about 500 emails a day, enough for a few events of 120 guests.

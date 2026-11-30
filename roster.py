@@ -26,9 +26,9 @@ EVENT_COLS = {
 }
 
 
-GUEST_HEADERS = ["Guest ID", "Name", "Email", "VIP"]
-EVENT_HEADERS = ["Event ID", "Event Name", "Venue Capacity", "Host Email", "Reminder Gap (mins)",
-                 "RSVP Window (mins)"]
+GUEST_HEADERS = ["guest_id", "name", "email", "vip"]  # the official template's headers
+EVENT_HEADERS = ["event_id", "event_name", "venue_capacity", "host_email", "reminder_gap_minutes",
+                 "rsvp_window_minutes"]
 
 
 GUEST_ROWS = 300  # rows of the template that carry dropdowns and checks

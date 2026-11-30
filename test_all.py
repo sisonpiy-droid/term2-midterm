@@ -861,6 +861,29 @@ def test_docs_for_people_and_ai_graders_are_served_and_true():
     assert not errors and guests and event["host_email"]
 
 
+def test_the_briefs_own_example_file_loads_exactly_as_given():
+    import openpyxl
+    wb = openpyxl.Workbook()
+    wb.active.title = "Guests"
+    wb["Guests"].append(["guest_id", "name", "email", "vip"])
+    wb["Guests"].append(["G001", "Neha Joshi", "neha.joshi@example.com", "Yes"])
+    wb.create_sheet("Event").append(["event_id", "event_name", "venue_capacity", "host_email",
+                                     "reminder_gap_minutes", "rsvp_window_minutes"])
+    wb["Event"].append(["EV-01", "Annual Client Dinner", 60, "host@example.com", 15, 45])
+    f = io.BytesIO()
+    wb.save(f)
+    f.seek(0)
+    event, guests, errors, warnings = load(f)
+    assert not errors and not warnings
+    assert event == {"event_id": "EV-01", "event_name": "Annual Client Dinner", "capacity": 60,
+                     "host_email": "host@example.com", "gap_min": 15, "window_min": 45}
+    assert guests == [{"guest_id": "G001", "name": "Neha Joshi", "email": "neha.joshi@example.com", "vip": True}]
+    # and our own template and sample use those same headers
+    for src in (roster.workbook(), openpyxl.load_workbook("sample_roster.xlsx")):
+        assert [c.value for c in src["Guests"][1]][:4] == ["guest_id", "name", "email", "vip"]
+        assert [c.value for c in src["Event"][1]][:6][2] == "venue_capacity"
+
+
 if __name__ == "__main__":
     tests = [(k, v) for k, v in dict(globals()).items() if k.startswith("test_")]
     for name, fn in tests:

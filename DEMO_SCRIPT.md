@@ -22,7 +22,7 @@ to read out.
 | 2:15 | The event page (it updates by itself) | Each guest's state updates live: reminders sent, plus-ones, dietary. |
 | 2:35 | Wait for close (or cut) | When the window closes: the silent VIP triggers `ESCALATION [Gxxx]` to the host, waitlisted guests are told, and the host gets the final headcount. |
 | 3:00 | Host inbox: Final headcount | One line per guest in the exact format, total including plus-ones, dietary counts. The caterer is never contacted. |
-| 3:20 | Code / README | How it runs on Vercel: a loop that keeps itself going, Postgres for state, every email recorded so nothing is sent twice; 44 automated tests. |
+| 3:20 | Code / README | How it runs on Vercel: a loop that keeps itself going, Postgres for state, every email recorded so nothing is sent twice; 45 automated tests. |
 | 3:45 | | Wrap up. |
 
 Tip: if you don't want to wait for the window, record the opening on the live site with an

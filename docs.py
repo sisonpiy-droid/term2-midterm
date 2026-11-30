@@ -15,13 +15,13 @@ SPEC = {
         "POST the .xlsx to /api/upload (multipart, any field name, or raw body). 201 means invitations are going out; 400 lists every problem and no guest is emailed.",
         "Reply to an invitation from a guest's address, keeping the [EV-xx] in the subject (or leave the subject as it is).",
         "GET /api/events/<event_id> to see each guest's state, every email sent, and (after the window closes) the final headcount.",
-        "A short window works: set RSVP Window to 5 and Reminder Gap to 2 to see invitations, 2 reminders, the escalation and the final headcount in about 5 minutes.",
+        "A short window works: set rsvp_window_minutes to 5 and reminder_gap_minutes to 2 to see invitations, 2 reminders, the escalation and the final headcount in about 5 minutes.",
     ],
     "roster": {
         "file": ".xlsx, at most 4 MB, at most 500 guests",
-        "sheet_Guests": ["Guest ID (optional: G001, G002... by row)", "Name", "Email", "VIP (Yes/No)"],
-        "sheet_Event": ["Event ID (e.g. EV-01)", "Event Name", "Venue Capacity (whole number > 0)", "Host Email",
-                        "Reminder Gap (mins)", "RSVP Window (mins)"],
+        "sheet_Guests": ["guest_id (optional: G001, G002... by row)", "name", "email", "vip (Yes/No)"],
+        "sheet_Event": ["event_id (e.g. EV-01)", "event_name", "venue_capacity (whole number > 0)", "host_email",
+                        "reminder_gap_minutes", "rsvp_window_minutes"],
         "validation": ("A missing sheet, empty guest list, guest without a valid email, duplicate guest ID or email, "
                        "or missing host email or capacity is rejected with a clear message, emailed to the host if "
                        "known, and no guest is contacted. Header spellings and values such as '120 mins' are understood."),
