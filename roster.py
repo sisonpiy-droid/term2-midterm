@@ -261,7 +261,7 @@ def load(path_or_file):
                              ("window_min", "RSVP window (minutes)")):
                 n = _positive_int(event[f])
                 if n is None and cols[f] is not None:
-                    errors.append(f"The {label} must be a whole number above 0, got '{event[f] or ''}'.")
+                    errors.append(f"The {label} must be a whole number above 0, got '{'' if event[f] is None else event[f]}'.")
                 event[f] = n
             if event["gap_min"] and event["window_min"]:
                 if event["window_min"] <= event["gap_min"]:
