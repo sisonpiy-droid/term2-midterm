@@ -20,6 +20,7 @@ from flask import Flask, abort, jsonify, redirect, render_template, request, sen
 
 import engine
 import roster
+import docs
 import views
 from mail import DemoMail, Gmail
 from parse import parse_reply, providers
@@ -349,6 +350,28 @@ def template():
     f.seek(0)
     return send_file(f, as_attachment=True, download_name="basil_brass_guest_list.xlsx",
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/sample.xlsx")
+def sample():
+    return send_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample_roster.xlsx"),
+                     as_attachment=True, download_name="sample_guest_list.xlsx",
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/api")
+def api_index():
+    return jsonify(docs.SPEC)
+
+
+@app.get("/docs")
+def docs_page():
+    return render_template("docs.html", spec=docs.SPEC, **common())
+
+
+@app.get("/llms.txt")
+def llms():
+    return docs.as_text(), 200, {"Content-Type": "text/plain; charset=utf-8"}
 
 
 @app.errorhandler(404)

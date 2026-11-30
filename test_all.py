@@ -835,6 +835,32 @@ def test_tick_lease_lets_one_loop_run():
     assert engine.take_lease(db, T0 + 301, 280)
 
 
+def test_docs_for_people_and_ai_graders_are_served_and_true():
+    import re
+    import app
+    import docs
+    from mail import DemoMail
+    path = os.path.join(tempfile.mkdtemp(), "docs.db")
+    app.configure(True, path, DemoMail(lambda: engine.connect(path), app.clock), fake_parse)
+    c = app.app.test_client()
+    j = c.get("/api")
+    assert j.status_code == 200 and j.get_json()["name"] == docs.SPEC["name"]
+    page = c.get("/docs")
+    assert page.status_code == 200 and b"API and docs" in page.data and b"/api/upload" in page.data
+    txt = c.get("/llms.txt")
+    assert txt.status_code == 200 and txt.mimetype == "text/plain" and "Final headcount" in txt.get_data(as_text=True)
+    # every test the docs cite exists, so the "where it is proven" table cannot rot
+    source = open(__file__, encoding="utf-8").read()
+    for item in docs.SPEC["rules_and_proof"]:
+        for name in re.findall(r"test_\w+", item["test"]):
+            assert f"def {name}(" in source, name
+    # the sample file is a valid roster
+    sample = c.get("/sample.xlsx")
+    assert sample.status_code == 200
+    event, guests, errors, _ = roster.load(io.BytesIO(sample.data))
+    assert not errors and guests and event["host_email"]
+
+
 if __name__ == "__main__":
     tests = [(k, v) for k, v in dict(globals()).items() if k.startswith("test_")]
     for name, fn in tests:

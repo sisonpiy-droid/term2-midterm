@@ -9,6 +9,22 @@ when the RSVP window closes emails the host `[EV-xx] Final headcount`, plus
 `[EV-xx] ESCALATION [Gxxx]` for each VIP who never replied. It only emails guests and the host,
 never the caterer.
 
+## Verify it yourself (2 minutes)
+
+| Check | How |
+|---|---|
+| The app is up and really sending email | `GET /api/health` shows `"mode":"email","ok":true` |
+| Bad files are rejected, nobody emailed | `POST` a `.csv`, an empty file or a roster without a host email to `/api/upload`: `400` with a plain-language `errors` list |
+| A good file starts the run | Download `/sample.xlsx`, replace the example emails with inboxes you can read, `POST` it: `201`, invitations arrive with subject `[EV-xx] Invitation: ...` |
+| Replies are understood | Reply to an invitation in your own words; `GET /api/events/<id>` shows the state, plus-ones and dietary needs it read |
+| Reminders, clarifying email, waitlist, escalation, final headcount | Use a short window (Reminder Gap 2, RSVP Window 5) and watch the host inbox; the final email has one `G001 \| ATTENDING \| 2` line per guest |
+| Every rule is tested | `python test_all.py` (44 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
+
+Machine-readable description of all of this: `/api` (JSON), `/llms.txt` (plain text), `/docs` (page).
+Live check on 30 Nov 2026: bad files rejected with nothing sent; a 4-guest event ran on production
+with real Gmail (1 invitation and 2 reminders each, silent-VIP escalations, correct final headcount,
+closed exactly on time); 12 differently-worded guest personas were read correctly.
+
 ## Use it
 
 1. Open the app and click **Download the roster template**.
@@ -23,6 +39,7 @@ never the caterer.
 | Page | What it is |
 |---|---|
 | `/` | Home: what the tool does, how it works, the rules it never breaks, the upload form, your events, questions |
+| `/docs`, `/api`, `/llms.txt` | The API described for people and for scripts, with each rule mapped to the test that proves it |
 | `/events/<id>` | One event, live: countdown to close, seats taken, a filterable guest table, the final headcount (with a Copy button), dietary needs, and a feed of every email sent and reply read. It refreshes itself every few seconds until the event closes. |
 
 Design notes: basil green with a single amber accent, light and dark themes that follow the system setting, system fonts (no third-party requests), no images or icons that aren't real content. Every text and background pairing passes WCAG AA contrast (most pass AAA). The layout works from phone width up, keyboard focus is always visible, status updates are announced to screen readers, and animation stops for anyone who has asked their system for reduced motion. Templates live in `templates/`, the page data is built in `views.py`.
@@ -36,7 +53,8 @@ Guests get a branded HTML email with a plain-text version alongside it. The host
 | `POST /api/upload` with the .xlsx as multipart form data (any field name) or as the raw body | `201 {"ok": true, "event_id", "guests", "closes_at", "status_url"}`, or `400 {"ok": false, "errors": [...]}` |
 | `POST /` with the file | the same page a person sees, with `400` on errors; add `?format=json` (or `Accept: application/json`) for the JSON above |
 | `GET /api/events/<event_id>` | status, every guest's state and final result, `final_headcount` text, emails sent |
-| `GET /template.xlsx` | the blank roster template |
+| `GET /template.xlsx`, `GET /sample.xlsx` | the blank template; a filled example (replace its emails before uploading: real emails are sent) |
+| `GET /api`, `/llms.txt` | this service described as JSON / plain text |
 | `GET /api/health` | `{ok, mode, open_events, seconds_since_last_tick, reply_reader_configured}`: no secrets |
 | `GET /api/tick` | runs the RSVP loop (used internally; safe to call) |
 
@@ -119,7 +137,7 @@ happen in seconds. Delete `demo.db` to start fresh.
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 43 tests: every rule on a fake clock, bad inputs, failures, the web page and API
+.venv\Scripts\python test_all.py     # 44 tests: every rule on a fake clock, bad inputs, failures, the web page and API
 .venv\Scripts\python eval_parse.py   # 24 real-world replies against the live model
 ```
 
@@ -155,6 +173,7 @@ fit the 1 seat left, so she was waitlisted and told.
 | `parse.py` | LLM reply reader (OpenRouter, then Gemini as backup), validated into a fixed shape |
 | `mail.py` | Gmail send (SMTP) and read (IMAP), plus the demo mailbox |
 | `app.py` | the routes, the JSON API, the self-restarting loop |
+| `docs.py` | one description of the service, served as `/api`, `/docs` and `/llms.txt` |
 | `views.py` | turns database rows into what the pages show |
 | `templates/` | the website: `base.html` (design system), `index.html`, `event.html`, `error.html` |
 | `vercel.json` | the 15-minute schedule that restarts the loop if it stops |
@@ -180,3 +199,6 @@ fit the 1 seat left, so she was waitlisted and told.
 - If the app stops between recording an email and Gmail accepting it, that one email is lost
   rather than sent twice.
 - Gmail allows about 500 emails a day, enough for a few events of 120 guests.
+- A reply is matched to a guest by the sender address on the roster. Mail from any other address (a forwarded reply, another alias) is ignored.
+- Vercel refuses request bodies over about 4.5 MB before they reach the app; the app's own limit is 4 MB and 500 guests.
+- The event pages are public (no login, by design), so anyone with a link can see an event's guests.

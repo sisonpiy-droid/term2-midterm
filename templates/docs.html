@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}API and docs | Basil &amp; Brass{% endblock %}
+{% block main %}
+<style>
+.doc{padding:clamp(2.5rem,6vw,4.5rem) 0}
+.doc h1{font-size:clamp(2rem,4.4vw,3.2rem);letter-spacing:-.035em;line-height:1.08;font-weight:700;max-width:20ch}
+.doc .lede{color:var(--muted);max-width:68ch;margin-top:1rem;font-size:1.08rem}
+.doc h2{font-size:1.45rem;letter-spacing:-.025em;font-weight:700;margin:2.75rem 0 .9rem}
+.doc ol,.doc ul{padding-left:1.25rem;display:grid;gap:.5rem;max-width:76ch}
+.doc ol{list-style:decimal}.doc ul{list-style:disc}
+.doc code,.doc pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em}
+.doc code{background:var(--sunken);padding:.1em .4em;border-radius:6px}
+.doc pre{background:var(--sunken);border:1px solid var(--line);border-radius:var(--r-box);padding:1rem 1.25rem;overflow-x:auto;line-height:1.6}
+.doc .tbl{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-box)}
+.doc table{width:100%;border-collapse:collapse;min-width:520px}
+.doc th,.doc td{text-align:left;padding:.7rem 1rem;border-top:1px solid var(--line);vertical-align:top}
+.doc tr:first-child th,.doc tr:first-child td{border-top:0}
+.doc th{font-weight:600;white-space:nowrap}
+.doc .links{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1.5rem}
+</style>
+<section class="doc"><div class="wrap">
+  <h1>API and docs</h1>
+  <p class="lede">{{ spec.summary }}</p>
+  <div class="links">
+    <a class="btn btn-primary" href="{{ url_for('template') }}">Download template</a>
+    <a class="btn btn-secondary" href="{{ url_for('sample') }}">Download sample</a>
+    <a class="btn btn-secondary" href="{{ url_for('api_index') }}">This page as JSON</a>
+    <a class="btn btn-secondary" href="{{ spec.source }}" rel="noopener">Source code</a>
+  </div>
+
+  <h2>Try it</h2>
+  <ol>{% for t in spec.try_it %}<li>{{ t }}</li>{% endfor %}</ol>
+  <pre>curl -X POST --data-binary @guest_list.xlsx -H "Content-Type: application/octet-stream" {{ request.host_url }}api/upload
+curl {{ request.host_url }}api/events/EV-01</pre>
+
+  <h2>The roster file</h2>
+  <ul>
+    <li>{{ spec.roster.file }}</li>
+    <li><b>Guests</b> sheet: {{ spec.roster.sheet_Guests | join(', ') }}</li>
+    <li><b>Event</b> sheet: {{ spec.roster.sheet_Event | join(', ') }}</li>
+    <li>{{ spec.roster.validation }}</li>
+  </ul>
+
+  <h2>Endpoints</h2>
+  <div class="tbl"><table>
+    {% for e in spec.endpoints %}<tr><th><code>{{ e.method }} {{ e.path }}</code></th><td>{{ e.does }}</td></tr>{% endfor %}
+  </table></div>
+
+  <h2>Emails</h2>
+  <ul>
+    <li>{{ spec.emails.subject_rule }}</li>
+    <li>To guests: {{ spec.emails.to_guests | join('; ') }}.</li>
+    <li>To the host: {{ spec.emails.to_host | join('; ') }}.</li>
+    <li>Never: {{ spec.emails.never | join('; ') }}.</li>
+  </ul>
+  <p style="margin-top:1rem">The Final headcount body:</p>
+  <pre>{{ spec.emails.final_headcount_format | join('\n') }}</pre>
+
+  <h2>Rules and where each is proven</h2>
+  <div class="tbl"><table>
+    {% for x in spec.rules_and_proof %}<tr><td>{{ x.rule }}</td><td><code>{{ x.test }}</code></td></tr>{% endfor %}
+  </table></div>
+
+  <h2>Known limits</h2>
+  <ul>{% for x in spec.limits %}<li>{{ x }}</li>{% endfor %}</ul>
+  <p style="margin-top:1.5rem;color:var(--muted)">Tests: {{ spec.tests }}</p>
+</div></section>
+{% endblock %}
