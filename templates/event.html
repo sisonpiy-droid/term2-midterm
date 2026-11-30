@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+{% block title %}{{ ev.name }} | Basil &amp; Brass{% endblock %}
+{% block main %}
+<div class="wrap">
+
+  <section class="ev-head" id="live-head" data-live data-closed="{{ 1 if ev.closed else 0 }}">
+    <a class="back" href="{{ url_for('index') }}#events">All events</a>
+    <div class="ev-title">
+      <h1>{{ ev.name }}</h1>
+      {% if ev.closed %}<span class="chip chip-no">Closed</span>{% else %}<span class="chip chip-wait">Collecting RSVPs</span>{% endif %}
+    </div>
+    <div class="ev-meta">
+      <span>{{ ev.id }}</span>
+      <span>Host: {{ ev.host }}</span>
+      <span>Reminder after {{ ev.gap }} min</span>
+      {% if ev.closed %}<span>Closed at {{ ev.closes }}</span>
+      {% else %}<span>Closes {{ ev.closes }}, in <span class="countdown" id="countdown" data-seconds="{{ ev.seconds_left }}">soon</span></span>{% endif %}
+    </div>
+  </section>
+
+  <section id="live-kpis" data-live aria-label="Summary">
+    <div class="kpis">
+      <div class="kpi">
+        <b>{{ ev.seats }} <small>of {{ ev.capacity }}</small></b>
+        <span>seats taken{% if ev.waitlist %}, {{ ev.waitlist }} on the waitlist{% endif %}</span>
+        <div class="meter" role="img" aria-label="{{ ev.meter }} percent of seats taken"><i style="width:{{ ev.meter }}%"></i></div>
+      </div>
+      <div class="kpi"><b>{{ ev.coming }}</b><span>guests coming</span></div>
+      <div class="kpi"><b>{{ ev.waiting }}</b><span>{{ "no reply" if ev.closed else "waiting for a reply" }}</span></div>
+      <div class="kpi"><b>{{ ev.declined }}</b><span>not attending</span></div>
+    </div>
+  </section>
+
+  <section class="block" id="live-guests" data-live aria-labelledby="guests-title">
+    <h2 id="guests-title">Guests</h2>
+    <div class="filters" role="group" aria-label="Filter guests">
+      <button class="filter" type="button" data-filter="all" aria-pressed="true">All {{ ev.total }}</button>
+      <button class="filter" type="button" data-filter="coming" aria-pressed="false">Coming {{ ev.coming }}</button>
+      <button class="filter" type="button" data-filter="waiting" aria-pressed="false">{{ "No reply" if ev.closed else "Waiting" }} {{ ev.waiting }}</button>
+      <button class="filter" type="button" data-filter="declined" aria-pressed="false">Not attending {{ ev.declined }}</button>
+      {% if ev.waitlist %}<button class="filter" type="button" data-filter="waitlist" aria-pressed="false">Waitlist {{ ev.waitlist }}</button>{% endif %}
+    </div>
+    <div class="table-wrap">
+      <table>
+        <caption class="sr-only">Every guest, their reply and the seats they take</caption>
+        <thead><tr><th scope="col">ID</th><th scope="col">Guest</th><th scope="col">Status</th><th scope="col">Seats</th><th scope="col">Dietary</th><th scope="col">Reminders</th></tr></thead>
+        <tbody>
+        {% for g in ev.guests %}
+          <tr data-group="{{ g.group }}">
+            <td class="num">{{ g.id }}</td>
+            <td>{{ g.name }}{% if g.vip %}<span class="vip">VIP</span>{% endif %}<small>{{ g.email }}</small></td>
+            <td><span class="chip chip-{{ g.tone }}">{{ g.label }}</span>{% if g.no_contact %}<small>No more email</small>{% endif %}</td>
+            <td class="num">{% if g.group == 'coming' %}{{ g.seats }}{% elif g.group == 'waitlist' %}0 <small>party of {{ g.party }}</small>{% else %}0{% endif %}</td>
+            <td>{{ g.diet or '' }}</td>
+            <td class="num">{{ g.reminders }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="two">
+    <section class="block" id="live-report" data-live aria-labelledby="report-title">
+      {% if ev.report %}
+      <div class="report-bar"><h2 id="report-title" style="margin:0">Final headcount</h2>
+        <button class="btn btn-secondary btn-small" type="button" data-copy="#report">Copy</button></div>
+      <pre class="report" id="report">{{ ev.report }}</pre>
+      {% else %}
+      <h2 id="report-title">Final headcount</h2>
+      <div class="empty" style="margin-top:0"><h3>Not sent yet</h3>
+        <p class="muted">The host gets one email with the final headcount when RSVPs close at {{ ev.closes }}. It will appear here too.</p></div>
+      {% endif %}
+    </section>
+    <section class="block" id="live-diet" data-live aria-labelledby="diet-title">
+      <h2 id="diet-title">Dietary needs</h2>
+      {% if ev.diet %}<ul class="diet">{% for name, n in ev.diet %}<li><span>{{ name }}</span><b class="num">{{ n }}</b></li>{% endfor %}</ul>
+      {% else %}<p class="muted">None reported yet. Needs are counted for guests who are coming.</p>{% endif %}
+      {% if ev.vip_silent %}<p class="notice notice-warn">VIP with no reply: {{ ev.vip_silent|join(', ') }}. The host was told in a separate email.</p>{% endif %}
+    </section>
+  </div>
+
+  <section class="block" id="live-activity" data-live aria-labelledby="activity-title">
+    <h2 id="activity-title">Activity</h2>
+    {% if ev.activity %}
+    <ol class="activity">
+      {% for a in ev.activity %}
+      <li><time>{{ a.when }}</time><div>{{ a.text }}{% if a.quote %}<q>{{ a.quote }}</q>{% endif %}{% if a.note %}<small class="muted"> Result: {{ a.note }}</small>{% endif %}</div></li>
+      {% endfor %}
+    </ol>
+    {% else %}<p class="muted">Emails and replies will show up here as they happen.</p>{% endif %}
+  </section>
+
+  {% if demo %}
+  <details class="demo" open>
+    <summary>Demo tools: guest inboxes and the clock</summary>
+    <div class="demo-body">
+      <p class="muted">Clock: <b>{{ now }}</b>{% if offset %} (skipped ahead {{ offset }} min){% endif %}. Reply as any guest below, or move time forward to see reminders and the final headcount.</p>
+      <div class="skips">
+        {% for m in [5, 30, 60, 120] %}
+        <form method="post" action="{{ url_for('demo_skip') }}"><input type="hidden" name="minutes" value="{{ m }}"><input type="hidden" name="next" value="{{ url_for('event_page', eid=ev.id) }}"><button class="btn btn-secondary btn-small">+{{ m }} min</button></form>
+        {% endfor %}
+      </div>
+      <div class="boxes">
+        {% for b in ev.boxes %}
+        <div class="box">
+          <h3>{{ b.label }}</h3><div class="muted" style="font-size:.85rem">{{ b.addr }}</div>
+          {% for d, subj, body, at in b.mail %}
+          <div class="mailitem"><b>{{ "Replied: " if d == "in" else "" }}{{ subj }}</b>
+            <details><summary class="muted">Read</summary><pre>{{ body }}</pre></details></div>
+          {% endfor %}
+          {% if b.label != "Host" and b.mail and not ev.closed %}
+          <form method="post" action="{{ url_for('demo_reply') }}">
+            <input type="hidden" name="addr" value="{{ b.addr }}"><input type="hidden" name="event_id" value="{{ ev.id }}"><input type="hidden" name="subject" value="{{ b.subject }}">
+            <label class="sr-only" for="r-{{ loop.index }}">Reply as {{ b.label }}</label>
+            <textarea id="r-{{ loop.index }}" name="body" placeholder="Reply as this guest, for example: will bring my wife, she is vegan"></textarea>
+            <button class="btn btn-secondary btn-small">Send reply</button>
+          </form>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </details>
+  {% endif %}
+
+  <div style="height:4rem"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function(){
+  var filter = 'all', timer = null, left = null, last = 0;
+  function applyFilter(){
+    document.querySelectorAll('.filter').forEach(function(b){ b.setAttribute('aria-pressed', b.dataset.filter === filter ? 'true' : 'false'); });
+    document.querySelectorAll('tbody tr').forEach(function(r){ r.hidden = !(filter === 'all' || r.dataset.group === filter); });
+  }
+  function fmt(s){ var m = Math.floor(s / 60), x = s % 60; return (m >= 60 ? Math.floor(m / 60) + 'h ' : '') + (m % 60) + 'm ' + (x < 10 ? '0' : '') + x + 's'; }
+  function startCountdown(){
+    var el = document.getElementById('countdown');
+    if (!el) { left = null; return; }
+    left = parseInt(el.dataset.seconds, 10) || 0; last = Date.now(); el.textContent = fmt(left);
+  }
+  function tick(){
+    var el = document.getElementById('countdown');
+    if (!el || left === null) return;
+    var now = Date.now(); left = Math.max(0, left - Math.round((now - last) / 1000)); last = now;
+    el.textContent = left > 0 ? fmt(left) : 'closing now';
+  }
+  function closed(){ var h = document.getElementById('live-head'); return !h || h.dataset.closed === '1'; }
+  function refresh(){
+    if (document.hidden) return;
+    fetch(window.location.href, {headers: {'X-Requested-With': 'fetch'}}).then(function(r){ return r.text(); }).then(function(html){
+      var doc = new DOMParser().parseFromString(html, 'text/html');
+      document.querySelectorAll('[data-live]').forEach(function(el){
+        var fresh = doc.getElementById(el.id);
+        if (fresh) { el.innerHTML = fresh.innerHTML; el.dataset.closed = fresh.dataset.closed || el.dataset.closed; }
+      });
+      applyFilter(); startCountdown();
+      if (closed() && timer) { clearInterval(timer); timer = null; }
+    }).catch(function(){});
+  }
+  document.addEventListener('click', function(e){
+    var f = e.target.closest('.filter');
+    if (f) { filter = f.dataset.filter; applyFilter(); return; }
+    var c = e.target.closest('[data-copy]');
+    if (c) {
+      var text = document.querySelector(c.dataset.copy).textContent, old = c.textContent;
+      (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(function(){ c.textContent = 'Copied'; }, function(){ c.textContent = 'Press Ctrl+C'; });
+      setTimeout(function(){ c.textContent = old; }, 1600);
+    }
+  });
+  startCountdown(); setInterval(tick, 1000);
+  if (!closed()) timer = setInterval(refresh, 8000);
+})();
+</script>
+{% endblock %}

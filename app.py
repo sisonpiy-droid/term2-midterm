@@ -16,10 +16,11 @@ import traceback
 import urllib.request
 from contextlib import closing
 
-from flask import Flask, abort, jsonify, redirect, render_template_string, request, send_file
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 
 import engine
 import roster
+import views
 from mail import DemoMail, Gmail
 from parse import parse_reply, providers
 
@@ -194,6 +195,19 @@ def refresh():
         traceback.print_exc()  # a status page must never fail because of this
 
 
+def common():
+    """What every page's header and demo banner need."""
+    return dict(demo=CFG["demo"], now=engine._clock(clock()), offset=int(CFG["offset"] // 60))
+
+
+def page_error(code, title, message):
+    try:
+        return render_template("error.html", title=title, message=message, **common()), code
+    except Exception:  # never let the error page itself be the thing that fails
+        traceback.print_exc()
+        return f"{title}. {message}", code
+
+
 @app.route("/", methods=["GET", "POST"])
 def index():
     errors, warnings, started = [], [], None
@@ -205,29 +219,30 @@ def index():
     else:
         refresh()
     with db() as conn:
-        events = [dict(e) for e in conn.execute("SELECT * FROM events ORDER BY started_at DESC LIMIT 20")]
-        for e in events:
-            e["closes"] = engine._clock(engine._close_at(e))
-            e["guests"] = [{**g, "diet": ", ".join(json.loads(g["dietary"]))} for g in conn.execute(
-                "SELECT * FROM guests WHERE event_id=? ORDER BY pos", (e["event_id"],))]
-            e["sent"] = conn.execute("SELECT * FROM sent WHERE event_id=? ORDER BY at, key",
-                                     (e["event_id"],)).fetchall()
-            e["report"] = next((s["body"] for s in e["sent"] if s["key"] == "host:final"), None)
-            e["inbox"] = conn.execute("SELECT * FROM inbox WHERE event_id=? ORDER BY at",
-                                      (e["event_id"],)).fetchall()
-            if CFG["demo"]:
-                people = [(e["host_email"], "Host")] + [(g["email"], f"{g['guest_id']} {g['name']}")
-                                                       for g in e["guests"]]
-                e["boxes"] = []
-                for a, label in people:
-                    box = CFG["mail"].mailbox(a)
-                    last = [subj for d, subj, _, _ in box if d == "out"]
-                    e["boxes"].append({"addr": a, "label": label, "mail": box, "subject": last[-1] if last else ""})
-    return render_template_string(
-        PAGE, errors=errors, warnings=warnings, started=started, events=events, demo=CFG["demo"],
-        now=engine._clock(clock()), offset=int(CFG["offset"] // 60), clock=engine._clock,
-        gemini=bool(os.environ.get("OPENROUTER_API_KEY") or os.environ.get("GEMINI_API_KEY")), sender=os.environ.get("GMAIL_USER")), \
-        (400 if errors else 200)
+        now = clock()
+        events = [views.event_view(conn, e, now, light=True) for e in conn.execute(
+            "SELECT * FROM events ORDER BY started_at DESC LIMIT 20").fetchall()]
+    return render_template("index.html", errors=errors, warnings=warnings, started=started,
+                           events=events, **common()), (400 if errors else 200)
+
+
+@app.get("/events/<path:eid>")
+def event_page(eid):
+    refresh()
+    with db() as conn:
+        e = conn.execute("SELECT * FROM events WHERE event_id=?", (eid,)).fetchone()
+        if not e:
+            return page_error(404, "We could not find that event",
+                              "Check the event ID, or upload a guest list to start a new one.")
+        view = views.event_view(conn, e, clock())
+    if CFG["demo"]:  # demo mode: every inbox is on the page
+        people = [(view["host"], "Host")] + [(g["email"], f"{g['id']} {g['name']}") for g in view["guests"]]
+        view["boxes"] = []
+        for addr, label in people:
+            box = CFG["mail"].mailbox(addr)
+            sent = [subj for d, subj, _, _ in box if d == "out"]
+            view["boxes"].append({"addr": addr, "label": label, "mail": box, "subject": sent[-1] if sent else ""})
+    return render_template("event.html", ev=view, **common())
 
 
 def upload_json(event, errors, warnings):
@@ -238,6 +253,7 @@ def upload_json(event, errors, warnings):
         status = event_status(conn, event["event_id"])
     return jsonify(ok=True, event_id=event["event_id"], warnings=warnings, guests=len(status["guests"]),
                    closes_at=status["closes_at"], status_url=f"/api/events/{event['event_id']}",
+                   page_url=url_for("event_page", eid=event["event_id"]),
                    message="Accepted. Invitations are going out."), 201
 
 
@@ -307,7 +323,8 @@ def demo_reply():
     if body:
         CFG["mail"].reply(request.form["addr"], "Re: " + request.form.get("subject", ""), body)
         tick()
-    return redirect(f"/#{request.form.get('event_id', '')}")
+    eid = request.form.get("event_id", "")
+    return redirect(url_for("event_page", eid=eid) if eid else url_for("index"))
 
 
 @app.post("/demo/skip")
@@ -321,7 +338,8 @@ def demo_skip():
     for _ in range(minutes):  # 1-minute steps so reminders land on time
         CFG["offset"] += 60
         tick()
-    return redirect("/")
+    nxt = request.form.get("next", "")
+    return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for("index"))
 
 
 @app.get("/template.xlsx")
@@ -333,95 +351,35 @@ def template():
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
+@app.errorhandler(404)
+def not_found(_):
+    if wants_json():
+        return jsonify(ok=False, errors=["That address does not exist."]), 404
+    return page_error(404, "Page not found", "That page does not exist. The home page has everything you need.")
+
+
 @app.errorhandler(413)
 def too_big(_):
     msg = "That file is too large. The guest list should be an .xlsx under 4 MB."
-    return (jsonify(ok=False, errors=[msg]), 413) if wants_json() else (msg, 413)
+    if wants_json():
+        return jsonify(ok=False, errors=[msg]), 413
+    return page_error(413, "That file is too large", msg)
 
 
 @app.errorhandler(Exception)
 def crashed(e):
-    if hasattr(e, "code") and hasattr(e, "description"):  # 404, 405...: Flask's own response
+    if hasattr(e, "code") and hasattr(e, "description"):  # 405 and friends: Flask's own response
         return e
     traceback.print_exc()
     msg = "Something went wrong on our side. Nothing was lost; please try again."
-    return (jsonify(ok=False, errors=[msg]), 500) if wants_json() else (msg, 500)
-
-
-PAGE = """<!doctype html><html lang=en><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1"><title>Basil & Brass RSVP</title>
-<style>
-:root{--bg:#fbfaf7;--fg:#1d1d1b;--muted:#6b6860;--line:#e4e0d6;--card:#fff;--accent:#2f5d50;
---err:#b3261e;--warn:#8a5a00;--ok:#2f6b3a;--chip:#f0ede5}
-@media (prefers-color-scheme:dark){:root{--bg:#161614;--fg:#ecebe6;--muted:#a19e95;--line:#33322e;
---card:#1f1f1c;--accent:#8fc1ae;--err:#ff8a80;--warn:#e8b45a;--ok:#8fd19e;--chip:#2a2a26}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
-main{max-width:1040px;margin:0 auto;padding:24px 16px 64px}h1{font-size:24px;margin:0 0 4px}
-h2{font-size:19px;margin:0}.muted{color:var(--muted)}a{color:var(--accent)}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:16px 0}
-.banner{border-left:4px solid var(--accent)}.err{color:var(--err)}.warn{color:var(--warn)}.ok{color:var(--ok)}
-button{background:var(--accent);color:var(--bg);border:0;border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer}
-button.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
-form.inline{display:inline}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}
-td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top;white-space:nowrap}
-th{color:var(--muted);font-weight:500}.chip{background:var(--chip);border-radius:99px;padding:1px 8px;font-size:12px}
-pre{background:var(--chip);padding:12px;border-radius:8px;white-space:pre-wrap;font-size:13px;margin:8px 0}
-details{margin:8px 0}summary{cursor:pointer;color:var(--accent)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
-.box{border:1px solid var(--line);border-radius:8px;padding:10px}.mail{border-top:1px dashed var(--line);padding:6px 0}
-.mail b{font-size:13px}textarea{width:100%;min-height:56px;font:inherit;background:var(--bg);color:var(--fg);
-border:1px solid var(--line);border-radius:6px;padding:6px}
-</style><main>
-<h1>Basil & Brass: guest list and headcount</h1>
-<p class=muted>Upload one event's roster. Guests are emailed, chased and counted; the host gets the final headcount when the RSVP window closes.</p>
-
-{% if demo %}<div class="card banner"><b>Demo mode.</b> No real email is sent: every guest's inbox is shown
-below and you can reply as them. Add <code>GMAIL_USER</code> and <code>GMAIL_APP_PASSWORD</code> to <code>.env</code> for real email.
-<div class=row style="margin-top:8px">Clock: <b>{{ now }}</b>{% if offset %} <span class=muted>(skipped ahead {{ offset }} min)</span>{% endif %}
-{% for m in [5, 30, 60, 120] %}<form class=inline method=post action=/demo/skip><input type=hidden name=minutes value={{ m }}>
-<button class=ghost>+{{ m }} min</button></form>{% endfor %}</div></div>
-{% else %}<div class="card banner">Sending real email from <b>{{ sender }}</b>. Replies are read from that inbox every 30 seconds.</div>{% endif %}
-{% if not gemini %}<div class="card err">No reply-reader key is set (<code>OPENROUTER_API_KEY</code> or <code>GEMINI_API_KEY</code>), so replies are held unread until one is added.</div>{% endif %}
-
-<div class=card><form method=post enctype=multipart/form-data class=row>
-<input type=file name=roster accept=.xlsx required aria-label="Roster file"><button>Upload and start RSVPs</button>
-<a href=/template.xlsx>Download the roster template</a></form>
-{% if errors %}<h3 class=err>Not accepted. No guest was emailed.</h3>
-<ul class=err>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-{% if started %}<p class=ok><b>{{ started }} started.</b> Invitations have gone out.</p>{% endif %}
-{% for w in warnings %}<p class=warn>{{ w }}</p>{% endfor %}</div>
-
-{% for ev in events %}<section class=card id="{{ ev.event_id }}">
-<div class=row><h2>{{ ev.event_id }} · {{ ev.name }}</h2>
-<span class=chip>{{ "closed" if ev.closed else "RSVPs close " + ev.closes }}</span></div>
-<p class=muted>Capacity {{ ev.capacity }} · host {{ ev.host_email }} · reminder after {{ ev.gap_min }} min (max 2) · window {{ ev.window_min }} min</p>
-<div class=scroll><table><tr><th>ID<th>Name<th>VIP<th>State<th>Plus-ones<th>Dietary<th>Reminders<th>Final</tr>
-{% for g in ev.guests %}<tr><td>{{ g.guest_id }}<td>{{ g.name }}<td>{{ "VIP" if g.vip else "" }}
-<td><span class=chip>{{ g.state }}</span>{{ " · no more email" if g.no_contact else "" }}
-<td>{{ g.plus_ones if g.state == "WANTS_SEAT" else "" }}<td>{{ g.diet }}
-<td>{{ g.reminders }}<td>{{ (g.final ~ " | " ~ g.seats) if g.final else "" }}</tr>{% endfor %}</table></div>
-{% if ev.report %}<h3>Final headcount sent to the host</h3><pre>{{ ev.report }}</pre>{% endif %}
-<details><summary>Emails sent ({{ ev.sent|length }})</summary><div class=scroll><table>
-{% for s in ev.sent %}<tr><td>{{ clock(s.at) }}<td>{{ s.to_addr }}<td>{{ s.subject }}</tr>{% endfor %}</table></div></details>
-<details><summary>Replies read ({{ ev.inbox|length }})</summary><div class=scroll><table>
-{% for m in ev.inbox %}<tr><td>{{ clock(m.at) }}<td>{{ m.guest_id }}<td style="white-space:normal">{{ m.body[:200] }}<td>{{ m.note }}</tr>{% endfor %}</table></div></details>
-{% if demo %}<details {{ "" if ev.closed else "open" }}><summary>Inboxes (demo)</summary><div class=grid>
-{% for b in ev.boxes %}<div class=box><b>{{ b.label }}</b><div class=muted style="font-size:12px">{{ b.addr }}</div>
-{% for d, subj, body, at in b.mail %}<div class=mail><b>{{ "Replied: " if d == "in" else "" }}{{ subj }}</b>
-<span class=muted style="font-size:12px"> {{ clock(at) }}</span>
-<details><summary>Read</summary><pre>{{ body }}</pre></details></div>{% endfor %}
-{% if b.label != "Host" and b.mail and not ev.closed %}<form method=post action=/demo/reply>
-<input type=hidden name=addr value="{{ b.addr }}"><input type=hidden name=event_id value="{{ ev.event_id }}">
-<input type=hidden name=subject value="{{ b.subject }}">
-<textarea name=body placeholder="Reply as this guest, e.g. 'will bring my wife, she is vegan'"></textarea>
-<button>Send reply</button></form>{% endif %}</div>{% endfor %}</div></details>{% endif %}
-</section>{% endfor %}
-</main></html>"""
+    if wants_json():
+        return jsonify(ok=False, errors=[msg]), 500
+    return page_error(500, "Something went wrong", msg)
 
 
 if __name__ == "__main__":
     configure_from_env()
+    app.jinja_env.auto_reload = True  # local runs pick up template edits
     threading.Thread(target=loop, daemon=True).start()
     print(f"{'DEMO mode (no real email)' if CFG['demo'] else 'Gmail mode'}, database "
           f"{CFG['db_path'].split('@')[-1]}: http://localhost:{os.environ.get('PORT', 5000)}")

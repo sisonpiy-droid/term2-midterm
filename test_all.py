@@ -358,13 +358,23 @@ def test_web_demo_end_to_end():
     assert "No guest was emailed" in page and "no host email" in page
 
     page = c.post("/", data={"roster": (roster_file(n=3, vips=(3,), capacity=2), "r.xlsx")}).get_data(as_text=True)
-    assert "EV-01 started" in page and page.count("Invitation: Client Dinner") >= 3  # invites already in inboxes
+    assert "EV-01 started" in page and "/events/EV-01" in page
+    ev_page = c.get("/events/EV-01")
+    assert ev_page.status_code == 200
+    assert ev_page.get_data(as_text=True).count("Invitation: Client Dinner") >= 3  # invites already in inboxes
     for n, text in ((1, "will bring my wife, she's vegan"), (2, "maybe")):
         c.post("/demo/reply", data={"addr": email(n), "event_id": "EV-01", "body": text,
                                     "subject": "[EV-01] Invitation: Client Dinner"})
     c.post("/demo/skip", data={"minutes": 120})
-    page = c.get("/").get_data(as_text=True)
+    page = c.get("/events/EV-01").get_data(as_text=True)
     assert "G001 | ATTENDING | 2" in page and "G002 | DECLINED | 0" in page and "G003 | NO_REPLY | 0" in page
+    assert "VIP with no reply: G003" in page and "vegan" in page and "Closed" in page
+    home = c.get("/").get_data(as_text=True)
+    assert "Know exactly who is coming" in home and "Client Dinner" in home and "/events/EV-01" in home
+    missing = c.get("/events/NOPE")
+    assert missing.status_code == 404 and "We could not find that event" in missing.get_data(as_text=True)
+    assert c.get("/no-such-page").status_code == 404 and "Page not found" in c.get("/no-such-page").get_data(as_text=True)
+    assert c.get("/no-such-page", headers={"Accept": "application/json"}).json["ok"] is False
     host = [s for d, s, _, _ in app.CFG["mail"].mailbox(HOST)]
     assert host == ["[EV-01] ESCALATION [G003]", "[EV-01] Final headcount"], host
     assert [s for d, s, _, _ in app.CFG["mail"].mailbox(email(2))][-1] == "[EV-01] Please confirm your attendance: Client Dinner"
@@ -773,6 +783,47 @@ def test_two_open_events_with_the_same_guest_keep_their_replies_apart():
     states = {r[0]: (r[1], r[2]) for r in db.execute("SELECT event_id, state, plus_ones FROM guests")}
     assert states == {"EV-A": ("WANTS_SEAT", 1), "EV-B": ("DECLINED", 0)}, states
     assert "cannot tell" in db.execute("SELECT note FROM inbox WHERE msg_id='c'").fetchone()[0]
+
+
+def test_guest_emails_get_a_branded_html_version_and_it_is_safe():
+    import mail
+    ev = {"event_id": "EV-01", "name": "Dinner <script>x</script> & Co", "started_at": T0, "window_min": 60}
+    g = {"guest_id": "G001", "name": "Asha <b>Rao</b>"}
+    text = engine.invite_text(ev, g)
+    page = mail.html_email(text)
+    assert "<script>" not in page and "&lt;script&gt;" in page and "&lt;b&gt;Rao&lt;/b&gt;" in page  # nothing injected
+    assert page.count("<li ") == 3 and "<ol " in page                    # the three questions are a real list
+    assert "Basil &amp; Brass Events" in page and "Reply to this email to RSVP" in page
+    assert "font-style:italic" in page                                       # the example reply is set apart
+    assert page.startswith("<!doctype html>") and page.rstrip().endswith("</html>")
+    plain = engine.report({"capacity": 6}, [dict(guest_id="G001", final="ATTENDING", seats=2, dietary="[]", vip=0)])
+    assert plain.startswith("G001 | ATTENDING | 2")  # the host's report is untouched plain text
+
+    sent = []
+    gm = mail.Gmail("bot@gmail.com", "app password")
+    gm._deliver = sent.append
+    gm.send("host@x.test", "[EV-01] Final headcount", plain)
+    gm.send_rich("g@x.test", "[EV-01] Invitation: Dinner", text)
+    host_msg, guest_msg = sent
+    assert not host_msg.is_multipart() and host_msg.get_content_type() == "text/plain"
+    assert guest_msg.get_content_type() == "multipart/alternative"
+    kinds = [p.get_content_type() for p in guest_msg.iter_parts()]
+    assert kinds == ["text/plain", "text/html"], kinds                       # plain text stays the first choice
+    assert guest_msg["From"].startswith("Basil & Brass Events <bot@gmail.com>")
+
+
+def test_only_guest_emails_are_sent_rich_never_the_host_report():
+    db, mail = setup(n=3, vips=(3,), capacity=1)
+    rich, plain = [], []
+    mail.send_rich = lambda to, subject, body: (rich.append((to, subject)), mail.sent.append((to, subject, body)))
+    real = FakeMail.send
+    mail.send = lambda to, subject, body: (plain.append((to, subject)), real(mail, to, subject, body))
+    run(db, mail, 130, replies={5: [(1, "yes+1")], 6: [(2, "yes")], 7: [(2, "maybe")]})
+    rich_subjects = {s.split("] ", 1)[1].split(":")[0] for _, s in rich}
+    assert {"Invitation", "Reminder", "Waitlist update"} <= rich_subjects or {"Invitation", "Reminder"} <= rich_subjects
+    assert all(to != HOST for to, _ in rich)                                  # the host never gets the HTML version
+    host_plain = [s.split("] ", 1)[1] for to, s in plain if to == HOST]
+    assert "Final headcount" in host_plain and any(s.startswith("ESCALATION") for s in host_plain)
 
 
 def test_tick_lease_lets_one_loop_run():

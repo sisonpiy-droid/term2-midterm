@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} | Basil &amp; Brass{% endblock %}
+{% block main %}
+<section class="errpage">
+  <div class="wrap">
+    <h1>{{ title }}</h1>
+    <p>{{ message }}</p>
+    <a class="btn btn-primary" href="{{ url_for('index') }}">Back to home</a>
+  </div>
+</section>
+{% endblock %}

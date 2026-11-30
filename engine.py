@@ -115,7 +115,7 @@ def _clock(ts):
     return datetime.fromtimestamp(ts, IST).strftime("%I:%M %p IST").lstrip("0")
 
 
-def _send(db, mail, ev, key, to, subject, body, now):
+def _send(db, mail, ev, key, to, subject, body, now, rich=False):
     """Send at most once per (event, key). Only ever to this event's guests or its host."""
     allowed = {ev["host_email"]} | {r[0] for r in db.execute(
         "SELECT email FROM guests WHERE event_id=?", (ev["event_id"],))}
@@ -127,8 +127,8 @@ def _send(db, mail, ev, key, to, subject, body, now):
                          (ev["event_id"], key, to, subject, body, now))
     if cur.rowcount == 0:
         return False  # already sent before (e.g. the worker restarted)
-    try:
-        mail.send(to, subject, body)
+    try:  # guests get the branded HTML version when the mailbox can send one; the host always gets plain text
+        (mail.send_rich if rich and hasattr(mail, "send_rich") else mail.send)(to, subject, body)
     except Exception:
         with db:
             db.execute("DELETE FROM sent WHERE event_id=? AND key=?", (ev["event_id"], key))
@@ -316,15 +316,15 @@ def _apply(db, mail, g, p, at, now):
         return "still unclear after clarifying: not attending"
     ev = db.execute("SELECT * FROM events WHERE event_id=?", (g["event_id"],)).fetchone()
     _send(db, mail, ev, f"{g['guest_id']}:clarify", g["email"], f"Please confirm your attendance: {ev['name']}",
-          clarify_text(ev, g), now)
+          clarify_text(ev, g), now, rich=True)
     _update(db, g, state="CLARIFYING", clarified=1, last_sent=now)
     return "unclear: clarifying email sent"
 
 
-def _attempt(db, mail, ev, key, to, subject, body, now):
+def _attempt(db, mail, ev, key, to, subject, body, now, rich=False):
     """_send, but a failure is logged and returned (False) instead of stopping everything behind it."""
     try:
-        _send(db, mail, ev, key, to, subject, body, now)
+        _send(db, mail, ev, key, to, subject, body, now, rich)
         return True
     except Exception as e:
         print(f"[{ev['event_id']}] could not send {key} to {to}: {e!r}")
@@ -337,12 +337,12 @@ def _chase(db, mail, ev, now):
                         "AND no_contact=0 ORDER BY pos", (ev["event_id"],)).fetchall():
         if g["state"] == "NEW":
             if _attempt(db, mail, ev, f"{g['guest_id']}:invite", g["email"], f"Invitation: {ev['name']}",
-                        invite_text(ev, g), now):
+                        invite_text(ev, g), now, rich=True):
                 _update(db, g, state="INVITED", last_sent=now)
         elif g["reminders"] < MAX_REMINDERS and now >= g["last_sent"] + ev["gap_min"] * 60:
             n = g["reminders"] + 1
             if _attempt(db, mail, ev, f"{g['guest_id']}:reminder{n}", g["email"],
-                        f"Reminder: please RSVP for {ev['name']}", reminder_text(ev, g, n), now):
+                        f"Reminder: please RSVP for {ev['name']}", reminder_text(ev, g, n), now, rich=True):
                 _update(db, g, reminders=n, last_sent=now)
 
 
@@ -372,7 +372,7 @@ def close_event(db, mail, ev, now):
     for g in guests:
         if g["final"] == "WAITLISTED" and not g["no_contact"]:
             guest_failed |= not _attempt(db, mail, ev, f"{g['guest_id']}:waitlist", g["email"],
-                                         f"Waitlist update: {ev['name']}", waitlist_text(ev, g), now)
+                                         f"Waitlist update: {ev['name']}", waitlist_text(ev, g), now, rich=True)
     host_ok &= _attempt(db, mail, ev, "host:final", ev["host_email"], "Final headcount", report(ev, guests), now)
     if guest_failed:
         key = f"close_tries:{eid}"

@@ -12,6 +12,39 @@ from contextlib import closing
 from email.message import EmailMessage
 
 
+def html_email(text):
+    """One of our plain-text guest emails wrapped in the branded layout. Inline styles and tables,
+    because mail clients ignore style sheets. Everything from the text is escaped."""
+    esc = html.escape
+    parts = []
+    for block in text.strip().replace("\r\n", "\n").split("\n\n"):
+        lines = block.split("\n")
+        if all(re.match(r"\s+\d\.\s", ln) for ln in lines):  # the numbered questions
+            items = "".join(f'<li style="margin:0 0 6px">{esc(re.sub(r"^\s+\d\.\s", "", ln))}</li>' for ln in lines)
+            parts.append(f'<ol style="margin:0 0 18px;padding-left:22px">{items}</ol>')
+        elif block.startswith("For example:"):
+            parts.append('<p style="margin:0 0 18px;padding:12px 14px;background:#eef2ee;border-radius:8px;'
+                         f'color:#52625a;font-style:italic">{esc(block)}</p>')
+        elif block.startswith("Warm regards,") and len(lines) == 2:
+            parts.append(f'<p style="margin:26px 0 0">{esc(lines[0])}<br><strong>{esc(lines[1])}</strong></p>')
+        else:
+            parts.append(f'<p style="margin:0 0 18px">{"<br>".join(esc(ln) for ln in lines)}</p>')
+    return (
+        '<!doctype html><html lang="en"><body style="margin:0;background:#f6f8f5;color:#13201a;'
+        "font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;line-height:1.6\">"
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f8f5">'
+        '<tr><td align="center" style="padding:28px 12px">'
+        '<table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;'
+        'background:#fcfdfb;border:1px solid #dbe3dd;border-radius:14px">'
+        '<tr><td style="padding:24px 28px 0"><div style="font-size:18px;font-weight:700;color:#1e5b45">'
+        'Basil &amp; Brass Events</div><div style="height:3px;width:36px;background:#e2a22e;margin-top:10px;'
+        'border-radius:2px"></div></td></tr>'
+        f'<tr><td style="padding:22px 28px 28px;font-size:16px">{"".join(parts)}</td></tr></table>'
+        '<p style="max-width:560px;margin:14px auto 0;font-size:12px;color:#6d7d75">Reply to this email to RSVP. '
+        "Please keep the subject line as it is, so we can match your answer to the event.</p>"
+        "</td></tr></table></body></html>")
+
+
 class DemoMail:
     """No real email: sent and received mail live in a table and show on the web page.
     Used when GMAIL_USER is not set, so the whole flow can be tried in a browser."""
@@ -103,9 +136,22 @@ class Gmail:
         self.smtp = None  # kept open between sends: 120 invites shouldn't mean 120 logins
 
     def send(self, to, subject, body):
+        """Plain text only. Used for the host's emails, which must stay exactly machine-readable."""
+        self._deliver(self._build(to, subject, body))
+
+    def send_rich(self, to, subject, body):
+        """Plain text plus a branded HTML version. Used for the emails guests read."""
+        self._deliver(self._build(to, subject, body, html_email(body)))
+
+    def _build(self, to, subject, body, html_body=None):
         msg = EmailMessage()
         msg["From"], msg["To"], msg["Subject"] = f"Basil & Brass Events <{self.user}>", to, subject
         msg.set_content(body)
+        if html_body:
+            msg.add_alternative(html_body, subtype="html")
+        return msg
+
+    def _deliver(self, msg):
         for attempt in (1, 2):
             try:
                 if self.smtp is None:

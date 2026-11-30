@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Basil &amp; Brass: know exactly who is coming{% endblock %}
+{% block main %}
+
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap hero-grid">
+    <div>
+      <h1 id="hero-title" class="rise" style="--i:0">Know exactly who is coming.</h1>
+      <p class="lead rise" style="--i:1">Upload your guest list. We invite, chase and count every guest, then email you one reliable headcount.</p>
+      <div class="cta-row rise" style="--i:2">
+        <a class="btn btn-primary" href="#upload">Upload guest list</a>
+        <a class="btn btn-secondary" href="{{ url_for('template') }}">Download template</a>
+      </div>
+    </div>
+    <figure class="rise" style="--i:3">
+      <div class="mail-stack">
+        <div class="mail mail-back" aria-hidden="true">
+          <div class="mail-head"><span><b>Subject:</b> [EV-01] ESCALATION [G004]</span><span>VIP guest G004 has not replied to the invitation.</span></div>
+        </div>
+        <div class="mail mail-front">
+          <div class="mail-head">
+            <span><b>From:</b> Basil &amp; Brass Events</span>
+            <span><b>Subject:</b> [EV-01] Final headcount</span>
+          </div>
+          <div class="mail-body">G001 | ATTENDING | 2
+G002 | DECLINED | 0
+G003 | WAITLISTED | 0
+G004 | NO_REPLY | 0
+
+Total headcount (incl. plus-ones): 2
+Venue capacity: 6
+
+Dietary requirements:
+vegetarian: 1</div>
+        </div>
+      </div>
+      <figcaption class="mail-caption">Example of the email the host receives when the RSVP window closes.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="section section-tint" aria-labelledby="problem-title">
+  <div class="wrap reveal">
+    <h2 id="problem-title">Before this, one event in three had the wrong headcount.</h2>
+    <ul class="stats">
+      <li><b>15</b><span>events a month</span></li>
+      <li><b>40 to 120</b><span>guests at each event</span></li>
+      <li><b>1 in 3</b><span>headcounts came out wrong</span></li>
+      <li><b>₹40,000 to ₹60,000</b><span>lost to the caterer each time</span></li>
+    </ul>
+  </div>
+</section>
+
+<section id="how" class="section" aria-labelledby="how-title">
+  <div class="wrap reveal">
+    <h2 id="how-title">How it works</h2>
+    <ol class="steps">
+      <li><h3>Upload</h3><p>Drop in the Excel guest list. We check it first and tell you exactly what is wrong. Nothing is sent until it passes.</p></li>
+      <li><h3>Invite</h3><p>Every guest gets one email asking whether they are coming, who they are bringing and any dietary needs.</p></li>
+      <li><h3>Chase</h3><p>Guests reply in their own words. We read each reply, send up to two reminders and ask once when an answer is unclear.</p></li>
+      <li><h3>Report</h3><p>When the RSVP window closes, you get one email with the final headcount and a dietary summary.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section id="rules" class="section section-tint" aria-labelledby="rules-title">
+  <div class="wrap reveal">
+    <h2 id="rules-title">Rules it never breaks</h2>
+    <div class="bento">
+      <article class="cell c-a"><h3>The caterer is never contacted.</h3><p>We write to guests and to the host, nobody else. The headcount comes to you, and you decide what happens next.</p></article>
+      <article class="cell c-b"><h3>Declined means done.</h3><p>Anyone who declines, or asks to be left alone, is never emailed again.</p></article>
+      <article class="cell c-c"><h3>A full room is handled fairly.</h3><p>Plus-ones take seats. VIPs are seated first, then guests in the order they replied. Everyone else is told clearly that they are on the waitlist.</p></article>
+      <article class="cell c-d"><h3>Two reminders, at most.</h3><p>Sent after the gap you choose.</p></article>
+      <article class="cell c-e"><h3>One clarifying email.</h3><p>A reply like maybe gets one follow-up. Still unclear, and the guest counts as not attending.</p></article>
+      <article class="cell c-f"><h3>A silent VIP reaches you at once.</h3><p>If a VIP has not replied when the window closes, you get a separate escalation email and they are left out of the headcount. The call is yours.</p></article>
+    </div>
+  </div>
+</section>
+
+<section id="upload" class="section" aria-labelledby="upload-title">
+  <div class="wrap reveal">
+    <h2 id="upload-title">Send us the guest list</h2>
+    <div class="upload">
+      <form class="panel" id="upload-form" method="post" action="{{ url_for('index') }}#upload" enctype="multipart/form-data" novalidate>
+        <label class="field-label" for="roster">Guest list (.xlsx)</label>
+        <label class="drop" id="drop" for="roster">
+          <strong>Drop the Excel file here</strong>
+          <span class="muted">or click to choose a file</span>
+          <span class="picked" id="picked" hidden></span>
+          <input class="sr-only" type="file" id="roster" name="roster" accept=".xlsx,.xlsm" required aria-describedby="roster-help">
+        </label>
+        <p class="help" id="roster-help">One event per file, up to 500 guests and 4 MB. Use the template so the columns match.</p>
+        <button class="btn btn-primary" type="submit" id="submit">Upload guest list</button>
+        <div class="result" id="result" role="status" aria-live="polite">
+          {% if errors %}
+          <div class="notice notice-err"><h3>Not accepted. No guest was emailed.</h3>
+            <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+          {% elif started %}
+          <div class="notice notice-ok"><h3>{{ started }} started.</h3>
+            <p>Invitations are going out. <a href="{{ url_for('event_page', eid=started) }}">View the event</a></p></div>
+          {% endif %}
+          {% for w in warnings %}<p class="notice notice-warn">{{ w }}</p>{% endfor %}
+        </div>
+      </form>
+      <aside class="side">
+        <h3>Checked before anything is sent</h3>
+        <ul class="checks">
+          <li>Both sheets are there: Guests and Event.</li>
+          <li>There is at least one guest, and each has a valid email.</li>
+          <li>The event has a host email to report to.</li>
+          <li>Capacity, reminder gap and RSVP window are whole numbers.</li>
+        </ul>
+        <p class="help">If anything fails, you see every problem at once and the host is emailed the same list. No guest hears from us.</p>
+        <a class="btn btn-secondary" href="{{ url_for('template') }}">Download template</a>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<section id="events" class="section section-tint" aria-labelledby="events-title">
+  <div class="wrap reveal">
+    <h2 id="events-title">Your events</h2>
+    {% if events %}
+    <ul class="event-list">
+      {% for ev in events %}
+      <li class="event-row">
+        <div>
+          <h3><a href="{{ url_for('event_page', eid=ev.id) }}">{{ ev.name }}</a></h3>
+          <div class="event-meta"><span>{{ ev.id }}</span><span>Host: {{ ev.host }}</span>
+            <span>{% if ev.closed %}Closed{% else %}RSVPs close {{ ev.closes }}{% endif %}</span></div>
+        </div>
+        <div class="event-nums">
+          <div><b>{{ ev.seats }} <small class="muted">of {{ ev.capacity }}</small></b><span>seats</span></div>
+          <div><b>{{ ev.coming }}</b><span>coming</span></div>
+          <div><b>{{ ev.waiting }}</b><span>waiting</span></div>
+        </div>
+        <div>{% if ev.closed %}<span class="chip chip-no">Closed</span>{% else %}<span class="chip chip-wait">Collecting RSVPs</span>{% endif %}</div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="empty">
+      <h3>No events yet</h3>
+      <p class="muted">Upload a guest list and your event will appear here, with every guest's reply as it arrives.</p>
+      <a class="btn btn-primary" href="#upload">Upload guest list</a>
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+<section id="faq" class="section" aria-labelledby="faq-title">
+  <div class="wrap reveal">
+    <h2 id="faq-title">Questions</h2>
+    <div class="faq">
+      <details><summary>What does each guest receive?</summary><p>One invitation, then up to two reminders if they stay silent. If a reply is unclear they get one follow-up. If the room fills up, they get a clear waitlist notice. Nothing else.</p></details>
+      <details><summary>How are replies understood?</summary><p>An AI model reads each reply, such as "will bring my wife" or "maybe, let me check", and works out whether the guest is coming, who they are bringing and any dietary needs. If it is unsure, the reply is treated as unclear. It never guesses.</p></details>
+      <details><summary>What happens when more people want to come than there are seats?</summary><p>Capacity counts guests and their plus-ones together. VIPs get seats first, then everyone else in the order they replied. A party is seated whole or not at all, and the rest are told they are on the waitlist.</p></details>
+      <details><summary>What does the host receive?</summary><p>One email with the subject Final headcount: a line for every guest, the total including plus-ones, and a count of each dietary requirement. A VIP who never replied is flagged in a separate escalation email.</p></details>
+      <details><summary>When does the final headcount arrive?</summary><p>When the RSVP window you set in the Event sheet closes. The owner's target is within two hours of the upload.</p></details>
+    </div>
+  </div>
+</section>
+
+{% endblock %}
+{% block scripts %}
+<script>
+(function(){
+  var form = document.getElementById('upload-form');
+  if (!form || !window.fetch) return;
+  var input = document.getElementById('roster'), drop = document.getElementById('drop'),
+      picked = document.getElementById('picked'), result = document.getElementById('result'),
+      button = document.getElementById('submit');
+
+  function esc(s){ var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+  function show(file){ picked.hidden = !file; picked.textContent = file ? file.name : ''; }
+  input.addEventListener('change', function(){ show(input.files[0]); });
+  ['dragenter','dragover'].forEach(function(t){ drop.addEventListener(t, function(e){ e.preventDefault(); drop.classList.add('over'); }); });
+  ['dragleave','drop'].forEach(function(t){ drop.addEventListener(t, function(e){ e.preventDefault(); drop.classList.remove('over'); }); });
+  drop.addEventListener('drop', function(e){ if (e.dataTransfer.files.length) { input.files = e.dataTransfer.files; show(input.files[0]); } });
+
+  form.addEventListener('submit', function(e){
+    e.preventDefault();
+    if (!input.files.length) {
+      result.innerHTML = '<div class="notice notice-err"><h3>Choose a file first.</h3><p>Pick the Excel guest list, then upload it.</p></div>';
+      return;
+    }
+    button.setAttribute('aria-busy', 'true'); button.textContent = 'Checking your file...';
+    var data = new FormData(); data.append('roster', input.files[0]);
+    fetch('/api/upload', {method: 'POST', body: data, headers: {'Accept': 'application/json'}})
+      .then(function(r){ return r.json().catch(function(){ return {ok: false, errors: ['The server could not read that file. Please try again.']}; }); })
+      .then(function(j){
+        var warn = (j.warnings || []).map(function(w){ return '<p class="notice notice-warn">' + esc(w) + '</p>'; }).join('');
+        if (j.ok) {
+          result.innerHTML = '<div class="notice notice-ok"><h3>' + esc(j.event_id) + ' started.</h3><p>Invitations are going out. Taking you to the event...</p></div>' + warn;
+          setTimeout(function(){ window.location = j.page_url; }, 1400);
+        } else {
+          result.innerHTML = '<div class="notice notice-err"><h3>Not accepted. No guest was emailed.</h3><ul>' +
+            (j.errors || ['Something went wrong.']).map(function(m){ return '<li>' + esc(m) + '</li>'; }).join('') + '</ul></div>' + warn;
+        }
+      })
+      .catch(function(){ result.innerHTML = '<div class="notice notice-err"><h3>We could not reach the server.</h3><p>Check your connection and try again. Nothing was sent.</p></div>'; })
+      .finally(function(){ button.removeAttribute('aria-busy'); button.textContent = 'Upload guest list'; });
+  });
+})();
+</script>
+{% endblock %}

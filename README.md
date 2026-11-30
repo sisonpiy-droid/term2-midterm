@@ -18,6 +18,17 @@ never the caterer.
 4. The page shows each guest's state live. When the window closes, the host gets the final
    headcount by email and it also appears on the page.
 
+### The website
+
+| Page | What it is |
+|---|---|
+| `/` | Home: what the tool does, how it works, the rules it never breaks, the upload form, your events, questions |
+| `/events/<id>` | One event, live: countdown to close, seats taken, a filterable guest table, the final headcount (with a Copy button), dietary needs, and a feed of every email sent and reply read. It refreshes itself every few seconds until the event closes. |
+
+Design notes: basil green with a single amber accent, light and dark themes that follow the system setting, system fonts (no third-party requests), no images or icons that aren't real content. Every text and background pairing passes WCAG AA contrast (most pass AAA). The layout works from phone width up, keyboard focus is always visible, status updates are announced to screen readers, and animation stops for anyone who has asked their system for reduced motion. Templates live in `templates/`, the page data is built in `views.py`.
+
+Guests get a branded HTML email with a plain-text version alongside it. The host's emails (final headcount, escalation, file problems) are plain text only, so the headcount lines stay exactly machine-readable.
+
 ### For scripts (JSON API)
 
 | Request | Response |
@@ -108,7 +119,7 @@ happen in seconds. Delete `demo.db` to start fresh.
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 41 tests: every rule on a fake clock, bad inputs, failures, the web page and API
+.venv\Scripts\python test_all.py     # 43 tests: every rule on a fake clock, bad inputs, failures, the web page and API
 .venv\Scripts\python eval_parse.py   # 24 real-world replies against the live model
 ```
 
@@ -143,7 +154,9 @@ fit the 1 seat left, so she was waitlisted and told.
 | `engine.py` | the whole RSVP loop (`tick()`), seating, the report; SQLite or Postgres |
 | `parse.py` | LLM reply reader (OpenRouter, then Gemini as backup), validated into a fixed shape |
 | `mail.py` | Gmail send (SMTP) and read (IMAP), plus the demo mailbox |
-| `app.py` | the page, the JSON API, the self-restarting loop |
+| `app.py` | the routes, the JSON API, the self-restarting loop |
+| `views.py` | turns database rows into what the pages show |
+| `templates/` | the website: `base.html` (design system), `index.html`, `event.html`, `error.html` |
 | `vercel.json` | the 15-minute schedule that restarts the loop if it stops |
 
 ## Decisions the brief left open
