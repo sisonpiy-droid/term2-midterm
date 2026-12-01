@@ -44,7 +44,10 @@ closed exactly on time); 12 differently-worded guest personas were read correctl
 
 Design notes: basil green with a single amber accent, light and dark themes that follow the system setting, system fonts (no third-party requests), no images or icons that aren't real content. Every text and background pairing passes WCAG AA contrast (most pass AAA). The layout works from phone width up, keyboard focus is always visible, status updates are announced to screen readers, and animation stops for anyone who has asked their system for reduced motion. Templates live in `templates/`, the page data is built in `views.py`.
 
-Guests get a branded HTML email with a plain-text version alongside it. The host's emails (final headcount, escalation, file problems) are plain text only, so the headcount lines stay exactly machine-readable.
+Guests get a branded HTML email with a plain-text version alongside it: a header with the company name, the event title with a
+"Please reply by" chip, numbered questions, a recorded-RSVP summary in the confirmation, a signed-off team name, a footer with the
+reason they are receiving it and how to stop, hidden preview text, dark-mode support, and an Unsubscribe link (the
+`List-Unsubscribe` header) that sends a "stop" reply the agent already understands. The host's emails (final headcount, escalation, file problems) are plain text only, so the headcount lines stay exactly machine-readable.
 
 ### For scripts (JSON API)
 

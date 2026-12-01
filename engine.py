@@ -170,38 +170,43 @@ def _dear(g):
     return f"Dear {g['name'] or 'Guest'},"
 
 
+GUEST_SIGNATURE = "Warm regards,\nThe Guest Relations Team\nBasil & Brass Events, Pune"  # guests only; the host's mails keep SIGNATURE
+
+
 def invite_text(ev, g):
     return (f"{_dear(g)}\n\n"
-            f"We would be delighted to have you join us at {ev['name']}.\n\n"
+            f"You are warmly invited to {ev['name']}, hosted by Basil & Brass Events. "
+            "We would be delighted to have you with us.\n\n"
             "To help us plan, please reply to this email and let us know:\n\n"
             f"{QUESTIONS}\n\n{EXAMPLE}\n\n"
-            f"We would be grateful for your reply by {_clock(_close_at(ev))}. "
+            f"Please reply by {_clock(_close_at(ev))}. "
             "Seating is limited, and replies received after this time cannot be included.\n\n"
-            f"{OPT_OUT}\n\n{SIGNATURE}")
+            f"{OPT_OUT}\n\n{GUEST_SIGNATURE}")
 
 
 def reminder_text(ev, g, n):
-    intro = f"We are following up on our invitation to {ev['name']}, as we have not yet received your reply."
+    intro = (f"This is a gentle reminder about {ev['name']}: we have not yet received your reply, "
+             "and we would love to know whether we can count on you.")
     if n >= MAX_REMINDERS:
         intro += " This is our final reminder."
     return (f"{_dear(g)}\n\n{intro}\n\n"
-            "Could you please reply to this email and let us know:\n\n"
+            "It only takes a moment. Please reply to this email and let us know:\n\n"
             f"{QUESTIONS}\n\n{EXAMPLE}\n\n"
-            f"RSVPs close at {_clock(_close_at(ev))}.\n\n"
-            f"{OPT_OUT}\n\n{SIGNATURE}")
+            f"Please reply by {_clock(_close_at(ev))}, when RSVPs close.\n\n"
+            f"{OPT_OUT}\n\n{GUEST_SIGNATURE}")
 
 
 def clarify_text(ev, g):
     return (f"{_dear(g)}\n\n"
-            f"Thank you for your reply regarding {ev['name']}. "
-            "Unfortunately, we were not able to tell for certain whether you will be attending.\n\n"
+            f"Thank you for getting back to us about {ev['name']}. "
+            "We were not able to tell for certain whether you will be attending, and we want to get it right.\n\n"
             "Could you please reply once more with a clear answer to the following:\n\n"
             "  1. Will you be attending? (yes or no)\n"
             "  2. If yes, will you be bringing anyone, and how many people?\n"
             "  3. Do you, or anyone you bring, have any dietary requirements?\n\n"
             f"If we do not receive a clear answer by {_clock(_close_at(ev))}, "
             "we will have to record you as not attending.\n\n"
-            f"{SIGNATURE}")
+            f"{GUEST_SIGNATURE}")
 
 
 def thanks_text(ev, g, plus_ones, dietary):
@@ -209,24 +214,24 @@ def thanks_text(ev, g, plus_ones, dietary):
     party = 1 + plus_ones
     who = "just you" if plus_ones == 0 else f"you and {plus_ones} {'guest' if plus_ones == 1 else 'guests'}"
     return (f"{_dear(g)}\n\n"
-            f"Thank you for your reply regarding {ev['name']}. We have recorded the following:\n\n"
+            f"Thank you for your reply regarding {ev['name']}. We have recorded your RSVP as follows:\n\n"
             f"  Attending:  yes\n"
             f"  Party size:  {party} ({who})\n"
             f"  Dietary requirements:  {', '.join(dietary) if dietary else 'none'}\n\n"
             "Seats are allocated in the order replies arrive, with VIP guests first. If the event reaches "
-            "capacity we will tell you straight away. There is nothing more you need to do; if anything "
-            "changes, simply reply to this email.\n\n"
-            f"{SIGNATURE}")
+            "capacity we will tell you straight away, so there is nothing more you need to do. "
+            "If anything changes, simply reply to this email and we will update your RSVP.\n\n"
+            f"{GUEST_SIGNATURE}")
 
 
 def waitlist_text(ev, g):
     return (f"{_dear(g)}\n\n"
-            f"Thank you for your reply regarding {ev['name']}.\n\n"
-            "We regret to inform you that the event has now reached full capacity, and you have been "
+            f"Thank you for your reply regarding {ev['name']}, and for your interest in joining us.\n\n"
+            "We are sorry to tell you that the event has now reached full capacity, so you have been "
             "placed on the WAITLIST. Your attendance is not confirmed at this time.\n\n"
             "Should a seat become available, the host will contact you directly. "
-            "We appreciate your understanding.\n\n"
-            f"{SIGNATURE}")
+            "Thank you for your understanding.\n\n"
+            f"{GUEST_SIGNATURE}")
 
 
 def escalation_text(ev, g):

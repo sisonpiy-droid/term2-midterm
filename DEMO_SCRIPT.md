@@ -157,8 +157,9 @@ INVITED, the countdown to the close, seats 0 of 4.
 by itself: every guest, their state, and every email sent. Let's see what the guests received."
 
 ### Segment 5 | 1:20 to 1:35 | The invitation mail
-**On screen:** Guest inbox (Asha): open `[EV-DEMO1] Invitation: Harvest Table Dinner`. Show the three questions (are you coming,
-who are you bringing, dietary needs) and the example reply. Point at the subject starting with `[EV-DEMO1]`.
+**On screen:** Guest inbox (Asha): open `[EV-DEMO1] Invitation: Harvest Table Dinner`. Show the header, the event title with the "Please reply by" chip,
+the three numbered questions (are you coming, who are you bringing, dietary needs), the example reply and the footer.
+Point at the subject starting with `[EV-DEMO1]`. Then open Asha's "Thank you for your reply" mail: it shows a small table of what was recorded.
 **Say:** "Every guest gets one invitation, and every subject starts with the event ID. It asks three things: are you coming,
 who are you bringing, and any dietary needs. They just reply in their own words."
 

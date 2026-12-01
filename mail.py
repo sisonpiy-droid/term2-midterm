@@ -8,41 +8,120 @@ import os
 import re
 import smtplib
 import time
+import urllib.parse
 from contextlib import closing
 from email.message import EmailMessage
 
 
-def html_email(text):
-    """One of our plain-text guest emails wrapped in the branded layout. Inline styles and tables,
-    because mail clients ignore style sheets. Everything from the text is escaped."""
+BRAND, BRAND_DARK, AMBER = "#1e5b45", "#154333", "#e2a22e"
+COMPANY = "Basil & Brass Events"
+# (subject prefix, small label above the title, words to drop from the front of the title)
+KINDS = [
+    ("Invitation", "You are invited", ""),
+    ("Reminder", "RSVP reminder", "please rsvp for "),
+    ("Please confirm your attendance", "One quick question", ""),
+    ("Thank you for your reply", "RSVP received", ""),
+    ("Waitlist update", "Waitlist update", ""),
+]
+WITH_DEADLINE = ("You are invited", "RSVP reminder", "One quick question")
+
+
+def _heading(subject):
+    """'[EV-01] Reminder: please RSVP for Harvest Dinner' -> ('RSVP reminder', 'Harvest Dinner')."""
+    s = re.sub(r"^\s*\[[^\]]+\]\s*", "", subject or "")
+    for kind, label, strip in KINDS:
+        if s.startswith(kind + ":"):
+            title = s[len(kind) + 1:].strip()
+            if strip and title.lower().startswith(strip):
+                title = title[len(strip):]
+            return label, title
+    return COMPANY, s
+
+
+def html_email(text, subject=""):
+    """One of our plain-text guest emails as a branded HTML email. Tables and inline styles, because mail
+    clients ignore style sheets; a small <style> adds dark mode where it is supported. Every piece of text
+    from the plain version is escaped, nothing else is interpolated."""
     esc = html.escape
+    label, title = _heading(subject)
+    blocks = text.strip().replace("\r\n", "\n").split("\n\n")
+    deadline = re.search(r"\b\d{1,2}:\d{2} [AP]M IST\b", text)
+    preheader = ""
     parts = []
-    for block in text.strip().replace("\r\n", "\n").split("\n\n"):
+    for i, block in enumerate(blocks):
         lines = block.split("\n")
         if all(re.match(r"\s+\d\.\s", ln) for ln in lines):  # the numbered questions
-            items = "".join(f'<li style="margin:0 0 6px">{esc(re.sub(r"^\s+\d\.\s", "", ln))}</li>' for ln in lines)
-            parts.append(f'<ol style="margin:0 0 18px;padding-left:22px">{items}</ol>')
+            rows = "".join(
+                '<tr class="q"><td width="34" valign="top" style="padding:0 0 12px"><div class="badge" style="width:26px;'
+                f'height:26px;line-height:26px;border-radius:13px;background:#e2efe8;color:{BRAND_DARK};font-weight:700;'
+                f'font-size:13px;text-align:center">{re.match(r"\s+(\d)", ln).group(1)}</div></td>'
+                f'<td valign="top" class="ink" style="padding:2px 0 12px;font-size:16px;line-height:1.5;color:#13201a">'
+                f'{esc(re.sub(r"^\s+\d\.\s", "", ln))}</td></tr>' for ln in lines)
+            parts.append(f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                         f'style="margin:6px 0 10px">{rows}</table>')
+        elif all(re.match(r"\s{2}[A-Za-z][A-Za-z ]*:\s{2}\S", ln) for ln in lines):  # "  Label:  value" summary
+            rows = "".join(
+                f'<tr><td class="muted rb" style="padding:11px 16px;border-top:{"0" if k == 0 else "1px solid #dbe3dd"};'
+                f'font-size:14px;color:#52625a">{esc(ln.split(":", 1)[0].strip())}</td>'
+                f'<td class="ink rb" align="right" style="padding:11px 16px;'
+                f'border-top:{"0" if k == 0 else "1px solid #dbe3dd"};font-size:15px;font-weight:600;color:#13201a">'
+                f'{esc(ln.split(":", 1)[1].strip())}</td></tr>' for k, ln in enumerate(lines))
+            parts.append('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="box" '
+                         'style="margin:6px 0 22px;border:1px solid #dbe3dd;border-radius:12px;border-collapse:separate;'
+                         f'background:#f6f8f5;overflow:hidden">{rows}</table>')
         elif block.startswith("For example:"):
-            parts.append('<p style="margin:0 0 18px;padding:12px 14px;background:#eef2ee;border-radius:8px;'
-                         f'color:#52625a;font-style:italic">{esc(block)}</p>')
-        elif block.startswith("Warm regards,") and len(lines) == 2:
-            parts.append(f'<p style="margin:26px 0 0">{esc(lines[0])}<br><strong>{esc(lines[1])}</strong></p>')
+            parts.append(f'<div class="tint" style="margin:6px 0 22px;padding:14px 18px;background:#f6f8f5;'
+                         f'border-left:3px solid {AMBER};border-radius:0 10px 10px 0;font-style:italic;color:#3d4d44;'
+                         f'font-size:15px;line-height:1.55">{esc(block[len("For example:"):].strip())}</div>')
+        elif block.startswith("Warm regards,"):
+            rest = "".join(f'<div class="muted" style="font-size:14px;color:#52625a">{esc(ln)}</div>' for ln in lines[2:])
+            parts.append(f'<div style="margin-top:30px;font-size:16px"><div class="ink" style="color:#26352d">{esc(lines[0])}'
+                         f'</div><div class="ink" style="margin-top:2px;font-weight:700;color:#13201a">{esc(lines[1])}</div>'
+                         f'{rest}</div>' if len(lines) > 1 else f"<p>{esc(block)}</p>")
         else:
-            parts.append(f'<p style="margin:0 0 18px">{"<br>".join(esc(ln) for ln in lines)}</p>')
+            if i == 1 and not preheader:
+                preheader = re.split(r"(?<=[.!?])\s", " ".join(lines))[0][:140]
+            parts.append('<p class="ink" style="margin:0 0 18px;font-size:16px;line-height:1.6;color:#26352d">'
+                         + "<br>".join(esc(ln) for ln in lines) + "</p>")
+    chip = ""
+    if deadline and label in WITH_DEADLINE:
+        chip = (f'<div class="chip" style="display:inline-block;margin-top:16px;padding:7px 14px;border-radius:999px;'
+                f'background:#fbf0d8;color:#6b4a0c;font-size:13px;font-weight:700">Please reply by {esc(deadline.group(0))}</div>')
+    pre = esc(preheader) + "&nbsp;&zwnj;" * 40
     return (
-        '<!doctype html><html lang="en"><body style="margin:0;background:#f6f8f5;color:#13201a;'
-        "font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;line-height:1.6\">"
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f8f5">'
-        '<tr><td align="center" style="padding:28px 12px">'
-        '<table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;'
-        'background:#fcfdfb;border:1px solid #dbe3dd;border-radius:14px">'
-        '<tr><td style="padding:24px 28px 0"><div style="font-size:18px;font-weight:700;color:#1e5b45">'
-        'Basil &amp; Brass Events</div><div style="height:3px;width:36px;background:#e2a22e;margin-top:10px;'
-        'border-radius:2px"></div></td></tr>'
-        f'<tr><td style="padding:22px 28px 28px;font-size:16px">{"".join(parts)}</td></tr></table>'
-        '<p style="max-width:560px;margin:14px auto 0;font-size:12px;color:#6d7d75">Reply to this email to RSVP. '
-        "Please keep the subject line as it is, so we can match your answer to the event.</p>"
-        "</td></tr></table></body></html>")
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+        '<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">'
+        f'<title>{esc(title or COMPANY)}</title><style>'
+        '@media (prefers-color-scheme:dark){.bg{background:#0e1612!important}.card{background:#141f1a!important;border-color:#24342c!important}'
+        '.ink{color:#e7efe9!important}.muted{color:#9bb0a5!important}.tint,.box{background:#101a15!important;border-color:#24342c!important}'
+        '.badge{background:#17291f!important;color:#a9dfc3!important}.chip{background:#2b2410!important;color:#f3cf85!important}'
+        '.rule{border-color:#24342c!important}.rb{border-top-color:#24342c!important}.eb{color:#7cc4a1!important}}'
+        '</style></head>'
+        '<body class="bg" style="margin:0;padding:0;background:#eef2ee;font-family:-apple-system,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif">'
+        f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;font-size:1px;line-height:1px">{pre}</div>'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="bg" style="background:#eef2ee">'
+        '<tr><td align="center" style="padding:28px 12px 36px">'
+        '<table role="presentation" width="600" cellpadding="0" cellspacing="0" class="card" style="max-width:600px;width:100%;'
+        'background:#ffffff;border:1px solid #dbe3dd;border-radius:16px;border-collapse:separate;overflow:hidden">'
+        f'<tr><td height="4" style="height:4px;line-height:4px;font-size:0;background:{AMBER}">&nbsp;</td></tr>'
+        f'<tr><td style="padding:22px 34px;background:{BRAND}"><span style="font-size:21px;font-weight:700;letter-spacing:-.01em;'
+        f'color:#ffffff">Basil &amp; Brass</span> <span style="font-size:12px;font-weight:700;letter-spacing:.18em;color:{AMBER};'
+        'text-transform:uppercase;padding-left:6px">Events</span></td></tr>'
+        '<tr><td style="padding:34px 34px 6px">'
+        f'<div class="eb" style="font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:{BRAND}">{esc(label)}</div>'
+        f'<div class="ink" style="margin-top:8px;font-size:28px;line-height:1.2;font-weight:700;letter-spacing:-.02em;color:#13201a">'
+        f'{esc(title)}</div>{chip}</td></tr>'
+        '<tr><td style="padding:22px 34px 0"><div class="rule" style="border-top:1px solid #dbe3dd"></div></td></tr>'
+        f'<tr><td style="padding:24px 34px 34px">{"".join(parts)}</td></tr>'
+        '</table>'
+        '<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%">'
+        '<tr><td class="muted" align="center" style="padding:20px 18px 0;font-size:12px;line-height:1.6;color:#6d7d75">'
+        f'You are receiving this email because you were invited to {esc(title or "an event")} by {esc(COMPANY)}.<br>'
+        'Reply to this email to RSVP. Please keep the subject line as it is, so we can match your answer to the event.<br>'
+        'To stop hearing from us about this event, reply &ldquo;stop&rdquo; and we will not contact you again.<br>'
+        f'<span style="display:inline-block;margin-top:8px">{esc(COMPANY)} &middot; Client dinners and offsites &middot; Pune, India</span>'
+        '</td></tr></table>'
+        '</td></tr></table></body></html>')
 
 
 class DemoMail:
@@ -141,14 +220,20 @@ class Gmail:
 
     def send_rich(self, to, subject, body):
         """Plain text plus a branded HTML version. Used for the emails guests read."""
-        self._deliver(self._build(to, subject, body, html_email(body)))
+        self._deliver(self._build(to, subject, body, html_email(body, subject)))
 
     def _build(self, to, subject, body, html_body=None):
         msg = EmailMessage()
         msg["From"], msg["To"], msg["Subject"] = f"Basil & Brass Events <{self.user}>", to, subject
+        msg["Reply-To"] = f"Basil & Brass Events <{self.user}>"
         msg.set_content(body)
         if html_body:
             msg.add_alternative(html_body, subtype="html")
+            # what a real sender adds to bulk-style mail: clients show an "Unsubscribe" link, and using it sends a
+            # reply that says "stop" under this event's own subject, which the agent already understands
+            stop = urllib.parse.quote
+            msg["List-Unsubscribe"] = (f"<mailto:{self.user}?subject={stop('Re: ' + subject)}"
+                                       f"&body={stop('Please stop emailing me.')}>")
         return msg
 
     def _deliver(self, msg):

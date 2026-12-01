@@ -810,12 +810,27 @@ def test_guest_emails_get_a_branded_html_version_and_it_is_safe():
     ev = {"event_id": "EV-01", "name": "Dinner <script>x</script> & Co", "started_at": T0, "window_min": 60}
     g = {"guest_id": "G001", "name": "Asha <b>Rao</b>"}
     text = engine.invite_text(ev, g)
-    page = mail.html_email(text)
+    subject = "[EV-01] Invitation: Dinner <script>x</script> & Co"
+    page = mail.html_email(text, subject)
     assert "<script>" not in page and "&lt;script&gt;" in page and "&lt;b&gt;Rao&lt;/b&gt;" in page  # nothing injected
-    assert page.count("<li ") == 3 and "<ol " in page                    # the three questions are a real list
-    assert "Basil &amp; Brass Events" in page and "Reply to this email to RSVP" in page
+    assert page.count('class="q"') == 3                                       # the three questions are numbered rows
+    assert "Basil &amp; Brass" in page and "Reply to this email to RSVP" in page and "Pune, India" in page
+    assert "You are invited" in page and "Please reply by" in page            # label above the title, deadline chip
     assert "font-style:italic" in page                                       # the example reply is set apart
+    assert "prefers-color-scheme:dark" in page and 'name="color-scheme"' in page   # dark mode
     assert page.startswith("<!doctype html>") and page.rstrip().endswith("</html>")
+    # each kind of guest email gets its own label, and the confirmation shows what was recorded as a table
+    ev2 = {"event_id": "EV-01", "name": "Harvest Table Dinner", "started_at": T0, "window_min": 60}
+    g2 = {"guest_id": "G001", "name": "Asha Rao"}
+    for subj, body, label in [
+            ("[EV-01] Reminder: please RSVP for Harvest Table Dinner", engine.reminder_text(ev2, g2, 1), "RSVP reminder"),
+            ("[EV-01] Please confirm your attendance: Harvest Table Dinner", engine.clarify_text(ev2, g2), "One quick question"),
+            ("[EV-01] Thank you for your reply: Harvest Table Dinner", engine.thanks_text(ev2, g2, 1, ["vegan"]), "RSVP received"),
+            ("[EV-01] Waitlist update: Harvest Table Dinner", engine.waitlist_text(ev2, g2), "Waitlist update")]:
+        h = mail.html_email(body, subj)
+        assert label in h and "Harvest Table Dinner" in h and "The Guest Relations Team" in h, subj
+    thanks = mail.html_email(engine.thanks_text(ev2, g2, 1, ["vegan"]), "[EV-01] Thank you for your reply: Harvest Table Dinner")
+    assert "Party size" in thanks and "2 (you and 1 guest)" in thanks and "Please reply by" not in thanks
     plain = engine.report({"capacity": 6}, [dict(guest_id="G001", final="ATTENDING", seats=2, dietary="[]", vip=0)])
     assert plain.startswith("G001 | ATTENDING | 2")  # the host's report is untouched plain text
 
@@ -830,6 +845,10 @@ def test_guest_emails_get_a_branded_html_version_and_it_is_safe():
     kinds = [p.get_content_type() for p in guest_msg.iter_parts()]
     assert kinds == ["text/plain", "text/html"], kinds                       # plain text stays the first choice
     assert guest_msg["From"].startswith("Basil & Brass Events <bot@gmail.com>")
+    assert guest_msg["Reply-To"].endswith("<bot@gmail.com>")
+    unsub = guest_msg["List-Unsubscribe"]                                    # what a real sender adds: an Unsubscribe link
+    assert unsub.startswith("<mailto:bot@gmail.com?subject=Re%3A%20%5BEV-01%5D") and "stop%20emailing%20me" in unsub
+    assert host_msg["List-Unsubscribe"] is None                              # never on the host's mail
 
 
 def test_only_guest_emails_are_sent_rich_never_the_host_report():
