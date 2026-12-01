@@ -42,7 +42,7 @@ SPEC = {
     ],
     "emails": {
         "subject_rule": "Every subject starts with the event ID in brackets, e.g. [EV-01] Invitation: <event name>.",
-        "to_guests": ["Invitation", "Reminder: please RSVP (at most 2)", "Please confirm your attendance (one clarifying email)", "Waitlist update"],
+        "to_guests": ["Invitation", "Reminder: please RSVP (at most 2)", "Please confirm your attendance (one clarifying email)", "Thank you for your reply (the answer to a clear yes: what was recorded)", "Waitlist update"],
         "to_host": ["ESCALATION [Gxxx] (one per VIP who never replied; silent, the guest is not contacted)",
                     "Final headcount", "File problems (when an upload is rejected)"],
         "never": ["the caterer", "a guest who declined", "a guest who asked not to be emailed", "the same email twice"],
@@ -66,6 +66,7 @@ SPEC = {
         {"rule": "Plus-ones take seats; dietary needs are counted", "test": "test_plus_one_and_dietary"},
         {"rule": "VIPs seated first, then reply order; waitlisted guests are told", "test": "test_capacity_vip_first_then_reply_order_waitlist_told"},
         {"rule": "Silent VIP gets a silent escalation to the host, not counted", "test": "test_silent_vip_escalated_and_not_counted"},
+        {"rule": "A clear yes gets a reply with what was recorded; never to a decliner or opt-out; a mail loop cannot run away", "test": "test_a_clear_yes_gets_one_reply_and_a_loop_cannot_run_away"},
         {"rule": "Subjects start with the event ID; the caterer is never contacted", "test": "test_subjects_and_recipients"},
         {"rule": "Restart or SMTP outage never duplicates an email", "test": "test_restart_and_smtp_outage_never_duplicate"},
         {"rule": "Replies are read correctly across 24 real-world styles", "test": "eval_parse.py (24 live replies)"},
@@ -78,7 +79,7 @@ SPEC = {
         "Uploads over about 4.5 MB are refused by the host platform before they reach the app.",
         "Times in emails are shown in IST.",
     ],
-    "tests": "python test_all.py (49 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
+    "tests": "python test_all.py (50 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
 }
 
 

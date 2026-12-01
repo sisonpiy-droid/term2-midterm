@@ -203,6 +203,21 @@ def clarify_text(ev, g):
             f"{SIGNATURE}")
 
 
+def thanks_text(ev, g, plus_ones, dietary):
+    """The reply to a clear yes: what we recorded and what happens next. It promises no seat."""
+    party = 1 + plus_ones
+    who = "just you" if plus_ones == 0 else f"you and {plus_ones} {'guest' if plus_ones == 1 else 'guests'}"
+    return (f"{_dear(g)}\n\n"
+            f"Thank you for your reply regarding {ev['name']}. We have recorded the following:\n\n"
+            f"  Attending:  yes\n"
+            f"  Party size:  {party} ({who})\n"
+            f"  Dietary requirements:  {', '.join(dietary) if dietary else 'none'}\n\n"
+            "Seats are allocated in the order replies arrive, with VIP guests first. If the event reaches "
+            "capacity we will tell you straight away. There is nothing more you need to do; if anything "
+            "changes, simply reply to this email.\n\n"
+            f"{SIGNATURE}")
+
+
 def waitlist_text(ev, g):
     return (f"{_dear(g)}\n\n"
             f"Thank you for your reply regarding {ev['name']}.\n\n"
@@ -309,6 +324,8 @@ def _apply(db, mail, g, p, at, now):
     if p["attending"] == "yes":
         _update(db, g, state="WANTS_SEAT", plus_ones=p["plus_ones"], dietary=json.dumps(p["dietary"]),
                 yes_at=g["yes_at"] or at, no_contact=no_contact)
+        if not no_contact:
+            _thank(db, mail, g, p, now)
         return "attending"
     if p["attending"] == "no":
         _update(db, g, state="DECLINED", plus_ones=0, dietary="[]", yes_at=None, no_contact=1)
@@ -328,6 +345,22 @@ def _apply(db, mail, g, p, at, now):
           clarify_text(ev, g), now, rich=True)
     _update(db, g, state="CLARIFYING", clarified=1, last_sent=now)
     return "unclear: clarifying email sent"
+
+
+MAX_THANKS = 3  # per guest: a mail loop (an auto-responder answering every mail) can never run away
+
+
+def _thank(db, mail, g, p, now):
+    """Answer a clear yes. One mail per distinct answer, at most MAX_THANKS per guest, never to a guest who
+    declined or asked to be left alone, and a failed send never blocks reading the reply."""
+    ev = db.execute("SELECT * FROM events WHERE event_id=?", (g["event_id"],)).fetchone()
+    done = db.execute("SELECT COUNT(*) FROM sent WHERE event_id=? AND key LIKE ?",
+                      (g["event_id"], f"{g['guest_id']}:thanks:%")).fetchone()[0]
+    if done >= MAX_THANKS:
+        return
+    key = f"{g['guest_id']}:thanks:{p['plus_ones']}:{'|'.join(sorted(p['dietary']))}"
+    _attempt(db, mail, ev, key, g["email"], f"Thank you for your reply: {ev['name']}",
+             thanks_text(ev, g, p["plus_ones"], p["dietary"]), now, rich=True)
 
 
 def _attempt(db, mail, ev, key, to, subject, body, now, rich=False):

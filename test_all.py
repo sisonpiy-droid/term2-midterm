@@ -234,7 +234,8 @@ def test_change_of_mind_and_thanks_after_yes():
     run(db, mail, 130, replies={5: [(1, "yes"), (2, "yes")], 10: [(1, "no"), (2, "thanks!")]})
     assert finals(db)["G001"] == ("DECLINED", 0)
     assert finals(db)["G002"] == ("ATTENDING", 1)  # "thanks!" does not undo the yes
-    assert len(mail.to(email(2))) == 1  # and does not trigger a clarifying email
+    subjects = [x[1].split("] ", 1)[1].split(":")[0] for x in mail.to(email(2))]
+    assert subjects == ["Invitation", "Thank you for your reply"]  # one thanks, no clarifying email, no reminder
 
 
 # ---------- 7. capacity ----------
@@ -483,9 +484,10 @@ def test_reply_is_held_while_the_reader_is_down_then_counted():
     down[0] = False
     engine.tick(db, mail, parse, T0 + 6 * MIN)  # reader is back: same reply is picked up again
     assert db.execute("SELECT state, plus_ones FROM guests").fetchone()[:2] == ("WANTS_SEAT", 1)
-    assert len(mail.to(email(1))) == 1
+    assert len(mail.to(email(1))) == 2  # the invitation and one thank-you
     engine.tick(db, mail, parse, T0 + 7 * MIN)
     assert db.execute("SELECT COUNT(*) FROM inbox").fetchone()[0] == 1  # and only once
+    assert len(mail.to(email(1))) == 2
 
 
 def test_quoted_text_is_cut_even_when_gmail_wraps_the_on_wrote_line():
@@ -742,8 +744,9 @@ def test_reply_order_is_the_first_clear_yes_and_changes_of_mind_are_honoured():
     assert f["G002"] == ("ATTENDING", 2)
     assert f["G001"] == ("WAITLISTED", 0) and f["G004"] == ("WAITLISTED", 0)  # 1 seat left: neither party of 2 fits
     assert f["G003"] == ("DECLINED", 0)
-    assert len(mail.to(email(3))) == 1  # just the invitation
-    assert len(mail.to(email(4))) == 1  # declined, so never emailed again: not even the waitlist notice
+    subjects3 = [x[1].split("] ", 1)[1].split(":")[0] for x in mail.to(email(3))]
+    assert subjects3 == ["Invitation", "Thank you for your reply"]  # thanked for the yes, nothing after the no
+    assert len(mail.to(email(4))) == 1  # declined, so never emailed again: not even the thanks or the waitlist notice
 
     db2, mail2 = setup(n=3, capacity=5)
     run(db2, mail2, 130, replies={5: [(1, "yes+1")], 6: [(2, "yes")], 20: [(1, "yes+2")]})  # G1 later enlarges the party
@@ -1022,6 +1025,23 @@ def test_uploading_the_same_event_id_again_never_duplicates_or_mixes_runs():
     run(db, mail, 400, start_min=3)
     reports = [s for _, s, _ in mail.sent if s.endswith("Final headcount")]
     assert len(reports) == 1                                                 # only the live run reports
+
+
+def test_a_clear_yes_gets_one_reply_and_a_loop_cannot_run_away():
+    db, mail = setup(n=3, vips=(1,), capacity=2)
+    run(db, mail, 3, replies={1: [(1, "yes+1")], 2: [(2, "no"), (3, "stop emailing me")]})
+    out = [x for x in mail.sent if x[0] == email(1)]
+    assert [s.split("] ", 1)[1].split(":")[0] for _, s, _ in out] == ["Invitation", "Thank you for your reply"]
+    body = out[1][2]
+    assert "Party size:  2 (you and 1 guest)" in body and "Dietary requirements:  none" in body
+    assert "seat is yours" not in body and "confirmed" not in body.lower()           # it promises nothing
+    assert not [x for x in mail.sent if x[0] in (email(2), email(3)) and "Thank you" in x[1]]  # no reply to a no or an opt-out
+    # the same answer again and an unclear "thanks" add nothing; a different answer adds one, up to a cap
+    run(db, mail, 30, start_min=4, replies={5: [(1, "yes+1")], 6: [(1, "thanks!")]})
+    assert len([x for x in mail.sent if x[0] == email(1) and "Thank you" in x[1]]) == 1
+    answers = ["yes", "yes+2", "yes+1", "yes+2", "yes"]  # an auto-responder that keeps changing its mind
+    run(db, mail, 60, start_min=31, replies={32 + i: [(1, a)] for i, a in enumerate(answers)})
+    assert len([x for x in mail.sent if x[0] == email(1) and "Thank you" in x[1]]) == engine.MAX_THANKS
 
 
 if __name__ == "__main__":

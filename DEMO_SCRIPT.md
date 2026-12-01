@@ -16,6 +16,7 @@ The lines under **Say** are prompts. Read them once, then say them your own way.
 | 5 | Every subject starts with `[EV-xx]` | Visible in every mail | all |
 | 6 | Replies in free text are understood (yes, plus-ones, dietary, Hinglish) | Replies sent, event page updates | 6 |
 | 7 | An unclear reply gets exactly one clarifying email | Dev says "maybe", clarifying mail arrives, Dev answers | 6 |
+| 7b | Every clear yes gets a reply back (the system answers the replies) | Asha's and Dev's "Thank you for your reply" mails | 6 |
 | 8 | A guest who declines or opts out is never emailed again | Esha's and Chitra's inboxes hold only the invitation | 9 |
 | 9 | At most two reminders for guests who stay silent | Ben's inbox with two reminders | 7 |
 | 10 | Plus-ones take seats, VIPs first, then reply order | Seats on the event page, final headcount | 6, 8 |
@@ -24,7 +25,7 @@ The lines under **Say** are prompts. Read them once, then say them your own way.
 | 13 | Final headcount in the exact format, with total and dietary counts | Host inbox, `Final headcount` mail | 8 |
 | 14 | The caterer is never contacted | Last line of the final mail, plus you say it | 8, 11 |
 | 15 | Scripts can use it (API) | `/docs`, `/api/events/EV-DEMO1/headcount` | 9, 10 |
-| 16 | Public GitHub repo, same code deployed on Vercel, tests | GitHub, terminal (49 passed), Vercel deployment | 10 |
+| 16 | Public GitHub repo, same code deployed on Vercel, tests | GitHub, terminal (50 passed), Vercel deployment | 10 |
 
 ---
 
@@ -168,10 +169,12 @@ who are you bringing, and any dietary needs. They just reply in their own words.
 3. Dev: "maybe, let me check" (then open the clarifying mail `[EV-DEMO1] Please confirm your attendance` and answer "ok yes, just me")
 4. Esha: "Please stop emailing me."
 5. Chitra: "Sorry, can't make it."
-Ben sends nothing. Go back to the event page and show states changing (about 30 seconds after each reply).
+Ben sends nothing. After Asha's and Dev's yes, open their inboxes again: each has a `[EV-DEMO1] Thank you for your reply` mail
+(party size and dietary needs recorded). Esha and Chitra get no such mail. Then go back to the event page and show states
+changing (about 30 seconds after each reply).
 **Say:** "Guests answer however they like. An AI model reads each reply into a fixed shape: attending or not, how many plus-ones,
-dietary needs. This one is Hinglish and it still works. Dev said 'maybe', so he gets one clarifying email, only one, and when he
-answers it counts. Esha asked us to stop, so she is never emailed again. If a guest stays unclear after the clarifying
+dietary needs. This one is Hinglish and it still works. Every clear yes gets an answer back that says what we recorded: Asha's party of two, her vegan
+need. Dev said 'maybe', so he gets one clarifying email, only one, and when he answers it counts and he is thanked too. Esha asked us to stop, so she is never emailed again. If a guest stays unclear after the clarifying
 email, they simply count as not attending."
 
 ### Segment 7 | 2:20 to 2:35 | Reminders
@@ -199,10 +202,10 @@ page and over the API, with a documented upload endpoint so another system can u
 
 ### Segment 10 | 3:25 to 3:50 | Under the hood: code, tests, deployment
 **On screen:** GitHub repo (public): files and the README's "Verify it yourself" table. Terminal: run
-`.venv\Scripts\python test_all.py`, it ends with `49 passed` in about 10 seconds. Vercel dashboard: the production deployment
+`.venv\Scripts\python test_all.py`, it ends with `50 passed` in about 10 seconds. Vercel dashboard: the production deployment
 from the `main` branch, same commit as GitHub. Then the `/api/health` page.
 **Say:** "It is a Python app on Vercel, with Gmail for sending and reading mail, a Postgres database, and Gemini for reading
-replies. Every email is recorded before it is sent, so a restart can never send one twice. There are 49 automated tests for
+replies. Every email is recorded before it is sent, so a restart can never send one twice. There are 50 automated tests for
 every rule, a public GitHub repo, and Vercel deploys straight from it, so what you see live is the code in the repo."
 
 ### Segment 11 | 3:50 to 4:00 | Wrap up
@@ -231,4 +234,4 @@ involved and nobody chased by hand. Thanks for watching."
    (https://github.com/sisonpiy-droid/term2-midterm), the Vercel deployment (same app link), and the video.
 5. Add a short text next to the video link, in case it cannot be watched: "Shows the upload with a bad then a good file,
    invitations, free-text replies including Hinglish, one clarifying email, reminders, a waitlist notice, the VIP escalation
-   and the final headcount email, then the code, 49 passing tests and the Vercel deployment."
+   and the final headcount email, then the code, 50 passing tests and the Vercel deployment."
