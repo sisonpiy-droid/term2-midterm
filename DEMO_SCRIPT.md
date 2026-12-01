@@ -25,7 +25,7 @@ The lines under **Say** are prompts. Read them once, then say them your own way.
 | 13 | Final headcount in the exact format, with total and dietary counts | Host inbox, `Final headcount` mail | 8 |
 | 14 | The caterer is never contacted | Last line of the final mail, plus you say it | 8, 11 |
 | 15 | Scripts can use it (API) | `/docs`, `/api/events/EV-DEMO1/headcount` | 9, 10 |
-| 16 | Public GitHub repo, same code deployed on Vercel, tests | GitHub, terminal (50 passed), Vercel deployment | 10 |
+| 16 | Public GitHub repo, same code deployed on Vercel, tests | GitHub, terminal (55 passed), Vercel deployment | 10 |
 
 ---
 
@@ -202,10 +202,10 @@ page and over the API, with a documented upload endpoint so another system can u
 
 ### Segment 10 | 3:25 to 3:50 | Under the hood: code, tests, deployment
 **On screen:** GitHub repo (public): files and the README's "Verify it yourself" table. Terminal: run
-`.venv\Scripts\python test_all.py`, it ends with `50 passed` in about 10 seconds. Vercel dashboard: the production deployment
+`.venv\Scripts\python test_all.py`, it ends with `55 passed` in about 10 seconds. Vercel dashboard: the production deployment
 from the `main` branch, same commit as GitHub. Then the `/api/health` page.
 **Say:** "It is a Python app on Vercel, with Gmail for sending and reading mail, a Postgres database, and Gemini for reading
-replies. Every email is recorded before it is sent, so a restart can never send one twice. There are 50 automated tests for
+replies. Every email is recorded before it is sent, so a restart can never send one twice. There are 55 automated tests for
 every rule, a public GitHub repo, and Vercel deploys straight from it, so what you see live is the code in the repo."
 
 ### Segment 11 | 3:50 to 4:00 | Wrap up
@@ -234,4 +234,4 @@ involved and nobody chased by hand. Thanks for watching."
    (https://github.com/sisonpiy-droid/term2-midterm), the Vercel deployment (same app link), and the video.
 5. Add a short text next to the video link, in case it cannot be watched: "Shows the upload with a bad then a good file,
    invitations, free-text replies including Hinglish, one clarifying email, reminders, a waitlist notice, the VIP escalation
-   and the final headcount email, then the code, 50 passing tests and the Vercel deployment."
+   and the final headcount email, then the code, 55 passing tests and the Vercel deployment."

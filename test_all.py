@@ -446,12 +446,15 @@ def test_reply_reader_falls_back_primary_then_backup():
     real_sleep, real_providers = parse.time.sleep, parse.providers
     parse.time.sleep = lambda s: None
     try:
+        parse._CACHE.clear()
         parse.providers = lambda: [("primary", make("primary", ok)), ("backup", make("backup", ok))]
         assert parse.parse_reply("yes + wife")["plus_ones"] == 1 and calls == ["primary"]
         calls.clear()
+        parse._CACHE.clear()
         parse.providers = lambda: [("primary", make("primary", OSError("401"))), ("backup", make("backup", ok))]
         assert parse.parse_reply("yes + wife")["attending"] == "yes" and calls == ["primary", "backup"]
         calls.clear()
+        parse._CACHE.clear()
         parse.providers = lambda: [("primary", make("primary", OSError("down"))),
                                    ("backup", make("backup", OSError("429")))]
         calls.clear()
@@ -460,12 +463,14 @@ def test_reply_reader_falls_back_primary_then_backup():
             raise AssertionError("should not guess when every reader failed")
         except RuntimeError:
             assert len(calls) == 4  # two rounds over both readers
+        parse._CACHE.clear()
         parse.providers = lambda: []
         try:
-            parse.parse_reply("yes")
+            parse.parse_reply("yes + wife")
             raise AssertionError("should not guess with no keys")
         except RuntimeError:
             pass
+        assert parse.parse_reply("yes")["attending"] == "yes"  # a plain yes needs no model at all
     finally:
         parse.time.sleep, parse.providers = real_sleep, real_providers
 
@@ -771,23 +776,33 @@ def test_a_vip_who_answered_is_not_escalated_only_a_silent_one_is():
 
 def test_two_open_events_with_the_same_guest_keep_their_replies_apart():
     db, mail = engine.connect(":memory:"), FakeMail()
-    for eid, cap in (("EV-A", 5), ("EV-B", 5)):
+    for k, (eid, cap) in enumerate((("EV-A", 5), ("EV-B", 5))):
         f = roster.workbook([["G001", "Shared Guest", email(1), "No"]], [eid, "Dinner " + eid, cap, HOST, 30, 120])
         buf = io.BytesIO()
         f.save(buf)
         buf.seek(0)
-        _, errors, _ = process_upload(buf, db, mail, T0)
+        _, errors, _ = process_upload(buf, db, mail, T0 + k * MIN)  # EV-B starts a minute later
         assert not errors, errors
     mail.queue.append({"msg_id": "a", "from": email(1), "subject": "Re: [EV-A] Invitation: Dinner EV-A",
                        "body": "yes+1", "at": T0 + 5 * MIN})
     mail.queue.append({"msg_id": "b", "from": email(1), "subject": "Re: [EV-B] Invitation: Dinner EV-B",
                        "body": "no", "at": T0 + 6 * MIN})
     mail.queue.append({"msg_id": "c", "from": email(1), "subject": "an untagged email", "body": "yes+2",
-                       "at": T0 + 7 * MIN})  # can't tell which event: must not guess
+                       "at": T0 + 7 * MIN})  # no tag, two open events: the newest one is the likeliest
     engine.tick(db, mail, fake_parse, T0 + 8 * MIN)
     states = {r[0]: (r[1], r[2]) for r in db.execute("SELECT event_id, state, plus_ones FROM guests")}
-    assert states == {"EV-A": ("WANTS_SEAT", 1), "EV-B": ("DECLINED", 0)}, states
-    assert "cannot tell" in db.execute("SELECT note FROM inbox WHERE msg_id='c'").fetchone()[0]
+    assert states == {"EV-A": ("WANTS_SEAT", 1), "EV-B": ("WANTS_SEAT", 2)}, states  # EV-A untouched by the untagged one
+    assert db.execute("SELECT note FROM inbox WHERE msg_id='c'").fetchone()[0] == "attending"
+    # an untagged reply from someone who is only in closed events cannot be placed
+    engine.tick(db, mail, fake_parse, T0 + 200 * MIN)
+    other = roster.workbook([["G001", "Someone Else", email(9), "No"]], ["EV-C", "Dinner C", 5, HOST, 30, 120])
+    buf = io.BytesIO()
+    other.save(buf)
+    buf.seek(0)
+    assert not process_upload(buf, db, mail, T0 + 201 * MIN)[1]       # an open event, so the inbox is read
+    mail.queue.append({"msg_id": "d", "from": email(1), "subject": "hello", "body": "yes", "at": T0 + 202 * MIN})
+    engine.tick(db, mail, fake_parse, T0 + 203 * MIN)
+    assert "cannot tell" in db.execute("SELECT note FROM inbox WHERE msg_id='d'").fetchone()[0]
 
 
 def test_guest_emails_get_a_branded_html_version_and_it_is_safe():
@@ -1042,6 +1057,197 @@ def test_a_clear_yes_gets_one_reply_and_a_loop_cannot_run_away():
     answers = ["yes", "yes+2", "yes+1", "yes+2", "yes"]  # an auto-responder that keeps changing its mind
     run(db, mail, 60, start_min=31, replies={32 + i: [(1, a)] for i, a in enumerate(answers)})
     assert len([x for x in mail.sent if x[0] == email(1) and "Thank you" in x[1]]) == engine.MAX_THANKS
+
+
+def test_plain_replies_need_no_model_and_a_model_outage_is_survived():
+    import parse
+    yes = ["Yes", "YES!", "yes.", "Yes, thanks!", "Sure", "Count me in", "I will attend", "Yes I will be there. Thanks",
+           "Yeah \U0001F44D", "Absolutely", "I'll be there"]
+    for t in yes:
+        assert parse.fast_path(t) == {"attending": "yes", "plus_ones": 0, "dietary": [], "stop_emails": False}, t
+    assert parse.fast_path("yes +1")["plus_ones"] == 1 and parse.fast_path("Yes, +2")["plus_ones"] == 2
+    for t in ["No", "No thanks", "Sorry, can't make it.", "I cannot attend", "Not attending", "Unfortunately I can't make it",
+              "Sorry, I won't be able to make it"]:
+        assert parse.fast_path(t)["attending"] == "no", t
+    for t in ["maybe", "Let me check", "Not sure", "Probably", "maybe, let me check"]:
+        assert parse.fast_path(t) == {"attending": "unclear", "plus_ones": 0, "dietary": [], "stop_emails": False}, t
+    for t in ["Please stop emailing me.", "unsubscribe", "Remove me", "Do not email me"]:
+        assert parse.fast_path(t)["stop_emails"] is True, t
+    # anything with substance is left to the model
+    for t in ["yes + wife", "Yes, vegetarian please", "no but my wife will come", "I'll try to come", "no, wait, yes",
+              "Yes, but only if my meeting ends", "yes +99", "[quoted] hello", "x" * 100]:
+        assert parse.fast_path(t) is None, t
+
+    calls, real_sleep, real_providers = [], parse.time.sleep, parse.providers
+    parse.time.sleep = lambda s: None
+    def down(prompt):
+        calls.append(1)
+        raise OSError("429 quota")
+    try:
+        parse.providers = lambda: [("primary", down), ("backup", down)]
+        parse._CACHE.clear()
+        # models down: plain sentences are still read, anything that could change a headcount is held
+        assert parse.parse_reply("Yes I will attend the dinner, thank you!")["attending"] == "yes"
+        assert parse.parse_reply("I am looking forward to it, count me in")["attending"] == "yes"
+        assert parse.parse_reply("Stop sending me emails")["stop_emails"] is True
+        for t in ["Yes I'll bring my wife", "Yes, I am vegetarian", "Yes but only on Saturday", "No, sorry, I'm away",
+                  "Not sure yet, will confirm later", "Yes, with two friends"]:
+            try:
+                parse.parse_reply(t)
+                raise AssertionError("should have held: " + t)
+            except RuntimeError:
+                pass
+        # the same words are only sent to a model once
+        ok = {"attending": "yes", "plus_ones": 1, "dietary": ["vegan"], "stop_emails": False}
+        n = []
+        parse.providers = lambda: [("primary", lambda prompt: (n.append(1), ok)[1])]
+        parse._CACHE.clear()
+        assert parse.parse_reply("yes, bringing my wife, she is vegan")["plus_ones"] == 1
+        assert parse.parse_reply("yes, bringing my wife, she is vegan")["plus_ones"] == 1 and len(n) == 1
+    finally:
+        parse.time.sleep, parse.providers = real_sleep, real_providers
+        parse._CACHE.clear()
+
+
+def test_fuzzed_rosters_never_crash_and_never_email_a_guest_when_rejected():
+    import datetime
+    import random
+    import openpyxl
+    rnd = random.Random(20261201 + int(os.environ.get("FUZZ_SEED", "0")))
+    more = int(os.environ.get("FUZZ", "1"))  # FUZZ=10 python test_all.py runs ten times as many cases
+    junk = [None, "", " ", 0, -5, 1.5, 10 ** 12, "x" * 3000, "\U0001F600", "=1+1", "#REF!", True, False,
+            datetime.date(2026, 1, 1), "a@b.co", " A@B.CO ", "mailto:a@b.co", "a b@c.d", "Yes", "No", "y", "TRUE",
+            "G001", "<script>alert(1)</script>", "ünï@çödé.test", "Asha <asha@x.com>", "120 mins", "0", "1e3"]
+    sheet_names = ["Guests", "guests", "GUESTS", "Sheet1", "Event", "event", "Events", " Guests "]
+    ok_runs = bad_runs = 0
+    for i in range(160 * more):
+        wb = openpyxl.Workbook()
+        wb.remove(wb.active)
+        for name in rnd.sample(sheet_names, rnd.randint(0, 4)):
+            try:
+                ws = wb.create_sheet(name)
+            except Exception:
+                continue
+            for _ in range(rnd.choice([0, 1, 2, 3, 8, 40])):
+                ws.append([rnd.choice(junk) for _ in range(rnd.randint(0, 8))])
+            if rnd.random() < .2 and ws.max_row > 1:
+                ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=3)
+        if rnd.random() < .5:  # half of them start from a good file and break one thing
+            wb = roster.workbook([[f"G{k:03}", f"Guest {k}", f"g{k}@x.test", "No"] for k in range(1, 4)],
+                                 ["EV-9", "Dinner", 5, HOST, 10, 30])
+            ws = wb[rnd.choice(["Guests", "Event"])]
+            ws.cell(rnd.randint(1, 4), rnd.randint(1, 6)).value = rnd.choice(junk)
+        if not wb.sheetnames:
+            wb.create_sheet("Nothing")  # a workbook with no sheet at all cannot be saved
+        buf = io.BytesIO()
+        wb.save(buf)
+        raw = buf.getvalue()
+        if rnd.random() < .08:
+            raw = raw[:rnd.randint(0, len(raw))]       # a truncated file
+        if rnd.random() < .05:
+            raw = bytes(rnd.getrandbits(8) for _ in range(rnd.randint(0, 600)))  # not a workbook at all
+        db, mail = engine.connect(":memory:"), FakeMail()
+        event, errors, _ = process_upload(io.BytesIO(raw), db, mail, T0, rnd.choice(["", "r.xlsx", "r.xls", "R.XLSX"]))
+        if errors:
+            bad_runs += 1
+            engine.tick(db, mail, fake_parse, T0 + MIN)
+            assert not [s for s in mail.sent if s[0] != HOST and "@" in s[0] and not s[0].startswith(("host", "h"))] or \
+                all(s[0] == (event or {}).get("host_email", "").lower() for s in mail.sent), (i, mail.sent[:2])
+            assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+        else:
+            ok_runs += 1
+            run(db, mail, 40)
+    assert ok_runs > 5 * more and bad_runs > 50 * more, (ok_runs, bad_runs)
+
+
+def test_fuzzed_api_input_never_gives_a_server_error():
+    import random
+    import app
+    from mail import DemoMail
+    rnd = random.Random(1201 + int(os.environ.get("FUZZ_SEED", "0")))
+    more = int(os.environ.get("FUZZ", "1"))
+    path = os.path.join(tempfile.mkdtemp(), "fuzz.db")
+    app.configure(True, path, DemoMail(lambda: engine.connect(path), app.clock), fake_parse)
+    c = app.app.test_client()
+    atoms = [None, True, 0, -1, 3.5, 10 ** 15, "", " ", "x", "yes", "EV-01", "G001", "a@b.co", "é", "\x00", "x" * 5000,
+             [], {}, [[]], [{}], {"a": {"b": [1, {"c": None}]}}]
+
+    def blob(depth=0):
+        r = rnd.random()
+        if depth > 3 or r < .4:
+            return rnd.choice(atoms)
+        if r < .7:
+            return {rnd.choice(["event", "guests", "guest_id", "email", "body", "event_id", "name", "vip", "file", "x"]): blob(depth + 1)
+                    for _ in range(rnd.randint(0, 5))}
+        return [blob(depth + 1) for _ in range(rnd.randint(0, 5))]
+
+    urls = ["/api/upload", "/upload", "/api/reply", "/api/events", "/nope/xyz", "/"]
+    for i in range(300 * more):
+        url = rnd.choice(urls)
+        kind = rnd.random()
+        if kind < .6:
+            r = c.post(url, json=blob(), headers={"Accept": "*/*"})
+        elif kind < .8:
+            r = c.post(url, data=bytes(rnd.getrandbits(8) for _ in range(rnd.randint(0, 300))),
+                       content_type=rnd.choice(["application/json", "text/plain", "application/octet-stream", "multipart/form-data"]))
+        else:
+            r = c.post(url, data={k: json.dumps(blob()) if rnd.random() < .5 else str(blob())
+                                  for k in rnd.sample(["event", "guests", "body", "email", "guest_id", "file"], rnd.randint(0, 4))})
+        assert r.status_code < 500, (i, url, r.status_code, r.get_data(as_text=True)[:150])
+        if url != "/":
+            assert r.get_json(silent=True) is not None or r.status_code == 404, (i, url, r.status_code)
+    assert c.get("/api/health").status_code == 200
+
+
+def test_a_permanently_refused_address_is_dropped_but_an_outage_never_drops_anyone():
+    import smtplib
+    db, mail = setup(n=3)
+    real, bad = FakeMail.send, email(2)
+
+    def send(to, subject, body):
+        if to == bad:
+            raise smtplib.SMTPRecipientsRefused({to: (550, b"5.1.1 no such user")})
+        return real(mail, to, subject, body)
+
+    mail.send = send
+    run(db, mail, 130)
+    assert not mail.to(bad) and finals(db)["G002"] == ("NO_REPLY", 0)
+    assert db.execute("SELECT v FROM meta WHERE k LIKE 'refused:%'").fetchone()[0] == str(engine.REFUSED_TRIES)
+    assert db.execute("SELECT no_contact FROM guests WHERE guest_id='G002'").fetchone()[0] == 1   # no more attempts
+    for n in (1, 3):  # everyone else was served as normal: invitation + two reminders
+        assert len(mail.to(email(n))) == 3, n
+    assert "G002 | NO_REPLY | 0" in final_report(mail)
+    # a mail outage is different: it is retried however long it lasts, and nobody is given up on
+    db, mail = setup(n=2)
+    mail.fail_next = 10 ** 6
+    run(db, mail, 10)
+    assert not mail.sent
+    mail.fail_next = 0
+    run(db, mail, 130, start_min=11)
+    assert all(len(mail.to(email(n))) >= 1 for n in (1, 2))
+    assert db.execute("SELECT COUNT(*) FROM guests WHERE no_contact=1").fetchone()[0] == 0
+
+
+def test_event_tags_match_in_any_case_and_absurd_event_numbers_are_rejected():
+    db, mail = engine.connect(":memory:"), FakeMail()
+    for k, eid in enumerate(("EV-A", "EV-B")):
+        f = roster.workbook([["G001", "Shared", email(1), "No"]], [eid, "Dinner", 5, HOST, 30, 120])
+        buf = io.BytesIO()
+        f.save(buf)
+        buf.seek(0)
+        assert not process_upload(buf, db, mail, T0 + k * MIN)[1]
+    for i, subject in enumerate(("re: [ev-a] invitation", "RE: [EV-A]INVITATION")):
+        mail.queue.append({"msg_id": f"m{i}", "from": email(1).upper(), "subject": subject, "body": "yes+1", "at": T0 + (5 + i) * MIN})
+    engine.tick(db, mail, fake_parse, T0 + 8 * MIN)
+    states = {r[0]: r[1] for r in db.execute("SELECT event_id, state FROM guests")}
+    assert states == {"EV-A": "WANTS_SEAT", "EV-B": "INVITED"}, states      # a lower-case tag still picks EV-A, not the newest
+    # numbers nobody could mean are refused up front, with a clear message, instead of failing silently later
+    def one(**kw):
+        return load(roster_file(n=2, **kw))[2]
+    assert one(window=10 ** 12) and "too large" in one(window=10 ** 12)[0]
+    assert one(gap=10 ** 9) and "too large" in one(gap=10 ** 9)[0]
+    assert one(capacity=100_001) and "too large" in one(capacity=100_001)[0]
+    assert not one(window=10_080, gap=60, capacity=100_000)
 
 
 if __name__ == "__main__":

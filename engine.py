@@ -5,6 +5,7 @@ reply parser, so tests can run a 2-hour event in milliseconds with fakes.
 """
 import hashlib
 import json
+import smtplib
 import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -285,12 +286,15 @@ def seat(guests, capacity):
 def _match(db, msg):
     """Which (event, guest) a reply belongs to, or (None, reason)."""
     rows = db.execute("SELECT g.*, e.closed, e.started_at, e.window_min FROM guests g "
-                      "JOIN events e USING(event_id) WHERE g.email=?", (msg["from"],)).fetchall()
+                      "JOIN events e USING(event_id) WHERE g.email=?", ((msg["from"] or "").strip().lower(),)).fetchall()
     if not rows:
         return None, "sender is not a guest"
-    tagged = [r for r in rows if f"[{r['event_id']}]" in msg["subject"]]
+    subject = msg["subject"].lower()
+    tagged = [r for r in rows if f"[{r['event_id']}]".lower() in subject]
     pool = tagged or [r for r in rows if not r["closed"]]
-    if len(pool) != 1:
+    if len(pool) > 1:  # no event tag and the guest is in several open events: the newest is the likeliest
+        pool = [max(pool, key=lambda r: (r["started_at"], r["event_id"]))]
+    if not pool:
         return None, "cannot tell which event this reply is for"
     return pool[0], None
 
@@ -363,13 +367,32 @@ def _thank(db, mail, g, p, now):
              thanks_text(ev, g, p["plus_ones"], p["dietary"]), now, rich=True)
 
 
+REFUSED_TRIES = 2  # a mail server saying "no such recipient" twice is not going to change its mind
+
+
+def _refused(e):
+    """True when the mail server permanently refused the recipient (5xx), as opposed to an outage or a 4xx."""
+    return (isinstance(e, smtplib.SMTPRecipientsRefused) and bool(e.recipients)
+            and all(500 <= int(v[0]) < 600 for v in e.recipients.values()))
+
+
 def _attempt(db, mail, ev, key, to, subject, body, now, rich=False):
-    """_send, but a failure is logged and returned (False) instead of stopping everything behind it."""
+    """_send, but a failure is logged and returned (False) instead of stopping everything behind it.
+    A guest whose address is permanently refused is dropped after REFUSED_TRIES, so one bad address can
+    neither use up every tick nor keep hammering the mail server. Outages are never counted: they retry."""
     try:
         _send(db, mail, ev, key, to, subject, body, now, rich)
         return True
     except Exception as e:
         print(f"[{ev['event_id']}] could not send {key} to {to}: {e!r}")
+        if _refused(e) and to != ev["host_email"]:
+            k = f"refused:{ev['event_id']}:{to}"
+            n = _meta_int(db, k) + 1
+            with db:
+                db.execute("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(n)))
+                if n >= REFUSED_TRIES:
+                    db.execute("UPDATE guests SET no_contact=1 WHERE event_id=? AND email=?", (ev["event_id"], to))
+                    print(f"[{ev['event_id']}] {to} was refused {n} times: no more attempts")
         return False
 
 

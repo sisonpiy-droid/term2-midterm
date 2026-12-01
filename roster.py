@@ -26,6 +26,7 @@ EVENT_COLS = {
 }
 
 
+LIMITS = {"capacity": 100_000, "gap_min": 10_080, "window_min": 10_080}  # a week is the longest sensible window
 GUEST_HEADERS = ["guest_id", "name", "email", "vip"]  # the official template's headers
 EVENT_HEADERS = ["event_id", "event_name", "venue_capacity", "host_email", "reminder_gap_minutes",
                  "rsvp_window_minutes"]
@@ -262,6 +263,9 @@ def load(path_or_file):
                 n = _positive_int(event[f])
                 if n is None and cols[f] is not None:
                     errors.append(f"The {label} must be a whole number above 0, got '{'' if event[f] is None else event[f]}'.")
+                elif n is not None and n > LIMITS[f]:  # an absurd value would make every later step fail silently
+                    errors.append(f"The {label} is {n}, which is too large. The most allowed is {LIMITS[f]}.")
+                    n = None
                 event[f] = n
             if event["gap_min"] and event["window_min"]:
                 if event["window_min"] <= event["gap_min"]:

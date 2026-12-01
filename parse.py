@@ -90,6 +90,90 @@ def clean(raw):
     return {"attending": "yes", "plus_ones": plus, "dietary": diet[:3 * (plus + 1)], "stop_emails": stop}
 
 
+# ---- no model needed ----------------------------------------------------------------------------------
+# Very short, unmistakable replies are decided here: no quota used, no variance. Anything else goes to the
+# model. The same rules, loosened a little, are the last resort when every model is down.
+_FILLER = re.compile(r"\b(thanks|thank you|thx|regards|cheers|best|please|kindly|dear|hi|hello|hey|team)\b")
+_YES = {"yes", "yeah", "yep", "yup", "sure", "definitely", "absolutely", "of course", "count me in", "i will attend",
+        "i will be there", "i ll be there", "will attend", "attending", "confirmed", "i confirm", "yes i will attend",
+        "yes i will be there", "yes i am coming", "yes i m coming", "i am coming", "i m coming", "coming",
+        "yes attending", "yes confirmed", "yes definitely", "yes sure", "yes of course", "will be there",
+        "i will come", "yes i will come", "yes count me in", "i can make it", "yes i can make it"}
+_NO = {"no", "nope", "not attending", "i can t make it", "cannot make it", "can t make it", "i cannot attend",
+       "i can t attend", "sorry i can t make it", "sorry can t make it", "unable to attend", "will not attend",
+       "i will not attend", "won t be able to make it", "i won t be able to make it", "won t attend",
+       "not coming", "i m not coming", "i am not coming", "decline", "i decline", "declined", "no i can t make it",
+       "no i cannot make it", "sorry i cannot make it", "sorry i won t be able to make it", "cannot attend",
+       "can t attend", "i am unable to attend", "regretfully decline", "unfortunately i can t make it",
+       "unfortunately i cannot attend", "no sorry", "sorry no"}
+_MAYBE = {"maybe", "maybe let me check", "let me check", "not sure", "i am not sure", "i m not sure",
+          "i will confirm later", "will confirm later", "probably", "perhaps", "i ll let you know", "tentative",
+          "let me get back to you", "will let you know", "i will let you know", "maybe later", "possibly",
+          "might come", "i might come", "i might", "depends"}
+_STOP = {"stop", "unsubscribe", "remove me", "stop emailing me", "do not email me", "don t email me",
+         "leave me alone", "remove me from the list", "opt out", "stop sending me emails", "no more emails",
+         "do not contact me", "don t contact me", "stop emails", "stop contacting me"}
+
+
+def _norm(text):
+    t = text.lower().replace("\u2019", "'").replace("`", "'")
+    t = re.sub(r"[^a-z0-9+' ]+", " ", t).replace("'", " ")
+    t = _FILLER.sub(" ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def fast_path(text):
+    """A reply that is nothing but an unmistakable yes / no / maybe / stop, or "yes +N". Else None."""
+    if "[quoted]" in text or len(text) > 90:
+        return None
+    t = _norm(text)
+    m = re.fullmatch(r"(?:yes|yeah|yep|sure)?\s*(?:with|bringing|plus)?\s*\+\s*(\d{1,2})(?:\s*(?:guests?|people|persons?))?", t)
+    if m and 0 <= int(m.group(1)) <= MAX_PLUS_ONES:
+        return {"attending": "yes", "plus_ones": int(m.group(1)), "dietary": [], "stop_emails": False}
+    if t in _YES:
+        return {"attending": "yes", "plus_ones": 0, "dietary": [], "stop_emails": False}
+    if t in _NO:
+        return {"attending": "no", "plus_ones": 0, "dietary": [], "stop_emails": False}
+    if t in _MAYBE:
+        return dict(UNCLEAR)
+    if t in _STOP:
+        return {**UNCLEAR, "stop_emails": True}
+    return None
+
+
+_POS = re.compile(r"\b(yes|yeah|yep|sure|definitely|absolutely|count me in|will (?:be there|attend|come|join)|"
+                  r"i m coming|i am coming|looking forward|happy to attend|confirmed?)\b")
+_NEG = re.compile(r"\b(no|not|cannot|can t|won t|don t|isn t|aren t|couldn t|unable|decline|sorry|unfortunately|"
+                  r"regret|but|however|unless|if|maybe|perhaps|probably|might|depends|check|unsure|later|"
+                  r"wish|afraid)\b")
+_RISK = re.compile(r"\b(bring|bringing|brings|with|wife|husband|spouse|partner|friend|friends|kid|kids|child|children|"
+                   r"son|daughter|family|colleague|guest|plus|extra|and my|another|people|persons|veg|vegan|vegetarian|"
+                   r"jain|gluten|nut|allerg|halal|diabet|dairy|lactose|pork|beef|egg|diet|food|meal)\b")
+
+
+def rules_fallback(text):
+    """Used only when every model has failed. Deliberately narrow: a plain yes with nothing that could change the
+    party size or the food. Anything with a plus-one, a diet, a doubt or a negative returns None (the reply is held
+    and read by a model on a later tick), because a wrong guess here would silently change a headcount."""
+    if "[quoted]" in text or len(text) > 300:
+        return None
+    t = _norm(text)
+    if re.search(r"\b(stop|unsubscribe|remove me|leave me alone|do not (?:email|contact)|don t (?:email|contact))\b", t):
+        return {**UNCLEAR, "stop_emails": True}
+    if _RISK.search(t) or _NEG.search(t):
+        return None
+    if _POS.search(t):
+        return {"attending": "yes", "plus_ones": 0, "dietary": [], "stop_emails": False}
+    return None
+
+
+_DEAD = {}  # provider name -> time until which it is skipped, after it rejected its key (401/403)
+DEAD_FOR = 3600
+
+
+_CACHE = {}  # reader text -> answer. The same words always mean the same thing; an automated sender repeats them.
+
+
 def _post(url, headers, payload):
     req = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json", **headers})
     with urllib.request.urlopen(req, timeout=20) as r:
@@ -127,22 +211,42 @@ def providers():
                                      ("gemini", "GEMINI_API_KEY", _gemini)) if os.environ.get(env)]
 
 
+def _no_reader():
+    raise RuntimeError("no OPENROUTER_API_KEY or GEMINI_API_KEY is set")
+
+
 def parse_reply(body):
     """Primary first, backup if it fails; if both fail, one more round. Never guesses: if no reader
     can answer it raises, and the engine holds the reply and tries again on the next tick."""
     text = reader_text(body)
     chain = providers()
-    if not chain:
-        raise RuntimeError("no OPENROUTER_API_KEY or GEMINI_API_KEY is set")
     if not text:
         return dict(UNCLEAR)
+    if not chain:
+        return fast_path(text) or rules_fallback(text) or _no_reader()
+    quick = fast_path(text)
+    if quick:
+        return quick
+    if text in _CACHE:
+        return dict(_CACHE[text])
     prompt = PROMPT.replace("{reply}", text)
     for round_ in (1, 2):
         for name, call in chain:
+            if _DEAD.get(name, 0) > time.time() and len(chain) > 1:
+                continue  # its key was rejected a moment ago: do not spend a round trip on it for every reply
             try:
-                return clean(call(prompt))
+                answer = clean(call(prompt))
+                if len(_CACHE) < 500:
+                    _CACHE[text] = dict(answer)
+                return answer
             except Exception as e:  # network, quota, safety block, bad JSON
                 print(f"parse_reply: {name} failed: {e!r}")
+                if getattr(e, "code", None) in (401, 403):
+                    _DEAD[name] = time.time() + DEAD_FOR
         if round_ == 1:
             time.sleep(4)  # most failures are rate limits (429): give them a moment before round 2
+    fallback = rules_fallback(text)
+    if fallback:
+        print("parse_reply: every model failed; answered by the plain-yes rules")
+        return fallback
     raise RuntimeError("every reply reader failed")

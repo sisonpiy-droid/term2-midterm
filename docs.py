@@ -78,8 +78,10 @@ SPEC = {
         "The RSVP window can be any number of minutes; the owner expects 120 or less (a longer one is accepted with a warning).",
         "Uploads over about 4.5 MB are refused by the host platform before they reach the app.",
         "Times in emails are shown in IST.",
+        "Replies are read by a model (plain ones locally); a window or reminder gap over 10,080 minutes or a capacity over 100,000 is rejected.",
+        "A guest whose address the mail server permanently refuses is dropped after 2 tries and shows as NO_REPLY.",
     ],
-    "tests": "python test_all.py (50 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
+    "tests": "python test_all.py (55 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
 }
 
 

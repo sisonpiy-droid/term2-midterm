@@ -18,7 +18,7 @@ never the caterer.
 | A good file starts the run | Download `/sample.xlsx`, replace the example emails with inboxes you can read, `POST` it: `200`, invitations arrive with subject `[EV-xx] Invitation: ...` |
 | Replies are understood | Reply to an invitation in your own words; `GET /api/events/<id>` shows the state, plus-ones and dietary needs it read |
 | Reminders, clarifying email, waitlist, escalation, final headcount | Use a short window (`reminder_gap_minutes` 2, `rsvp_window_minutes` 5) and watch the host inbox; the final email has one `G001 \| ATTENDING \| 2` line per guest |
-| Every rule is tested | `python test_all.py` (50 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
+| Every rule is tested | `python test_all.py` (55 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
 
 Machine-readable description of all of this: `/api` (JSON), `/llms.txt` (plain text), `/docs` (page).
 Live check on 30 Nov 2026: bad files rejected with nothing sent; a 4-guest event ran on production
@@ -138,7 +138,7 @@ happen in seconds. Delete `demo.db` to start fresh.
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 50 tests: every rule on a fake clock, bad inputs, failures, the web page and API
+.venv\Scripts\python test_all.py     # 55 tests: every rule on a fake clock, bad inputs, failures, the web page and API
 .venv\Scripts\python eval_parse.py   # 24 real-world replies against the live model
 ```
 
@@ -184,6 +184,15 @@ fit the 1 seat left, so she was waitlisted and told.
 - A guest who sends a clear yes gets one reply (`Thank you for your reply`) saying what was recorded: party size and
   dietary needs. It promises no seat. It is never sent to a guest who declined or asked to be left alone, a repeat of
   the same answer adds nothing, and at most 3 are sent per guest, so an automatic responder cannot start a mail loop.
+- Plain replies ("Yes", "No", "maybe", "stop emailing me", "yes +2") are read locally, without a model call. Everything
+  else goes to the model, and the same words are only sent once. If every model is down, a narrow rule set reads a plain
+  yes or a stop request; anything that could change a headcount (a plus-one, a diet, a doubt) is held and read later.
+  A model whose key is rejected is skipped for an hour instead of being tried on every reply.
+- A reply is matched by the `[EV-xx]` tag in its subject (any letter case). With no tag, it goes to the guest's only open
+  event, or to the newest one if the guest is in several. The sender address is matched ignoring case.
+- A guest whose address the mail server permanently refuses is dropped after 2 tries (shown as `NO_REPLY`). Outages are
+  never counted against anyone: they are retried.
+- Absurd values are rejected up front: a window or reminder gap over 10,080 minutes (a week), or a capacity over 100,000.
 - A guest still unclear after the clarifying email shows as `DECLINED | 0`.
 - A guest who asks to be left alone gets no more email of any kind, waitlist note included.
 - A party (guest + plus-ones) is seated whole or not at all. If a big party doesn't fit, a smaller
