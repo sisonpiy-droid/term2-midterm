@@ -335,8 +335,8 @@ def api_tick():
     """Tick for up to LOOP_BUDGET seconds, then hand over to a fresh invocation if work remains."""
     start = time.time()
     with db() as conn:
-        if not engine.open_events(conn):
-            return jsonify(ok=True, ticks=0, note="no open events")
+        if not engine.open_events(conn) and not engine.watching(conn, clock()):
+            return jsonify(ok=True, ticks=0, note="no open events")  # open ones, or ones closed in the last 72 h
         if not engine.take_lease(conn, start, LEASE):
             return jsonify(ok=True, ticks=0, note="a loop is already running")
     ticks, more = 0, True

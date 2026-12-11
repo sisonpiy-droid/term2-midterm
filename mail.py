@@ -22,6 +22,7 @@ KINDS = [
     ("Please confirm your attendance", "One quick question", ""),
     ("Thank you for your reply", "RSVP received", ""),
     ("Waitlist update", "Waitlist update", ""),
+    ("RSVP window closed", "RSVP window closed", ""),
 ]
 WITH_DEADLINE = ("You are invited", "RSVP reminder", "One quick question")
 

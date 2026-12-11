@@ -420,7 +420,7 @@ def test_api_like_an_automated_grader():
     s = c.get("/api/events/EV-01").json
     assert s["status"] == "closed" and s["final_headcount"].startswith("G001 | NO_REPLY | 0")
     assert c.get("/api/events/NOPE").status_code == 404
-    assert c.get("/api/tick").json["note"] == "no open events"
+    assert c.get("/api/tick").json["ticks"] == 1  # still watching the inbox for late replies
 
     # re-running the same event ID after it closed starts a fresh run (old one archived)
     r = c.post("/?format=json", data={"x": (roster_file(n=2), "r.xlsx")})
@@ -1267,6 +1267,53 @@ def test_event_tags_match_in_any_case_and_absurd_event_numbers_are_rejected():
     assert one(gap=10 ** 9) and "too large" in one(gap=10 ** 9)[0]
     assert one(capacity=100_001) and "too large" in one(capacity=100_001)[0]
     assert not one(window=10_080, gap=60, capacity=100_000)
+
+
+def test_a_late_reply_is_read_and_answered_once_but_never_counted():
+    db, mail = setup(n=7, capacity=10, gap=30, window=60)
+    fetches = []
+    real_fetch = mail.fetch
+    mail.fetch = lambda after: (fetches.append(1), real_fetch(after))[1]
+    run(db, mail, 61, replies={5: [(1, "yes")], 6: [(2, "no")], 7: [(3, "stop emailing me")]})
+    before = len(mail.sent)
+    assert finals(db)["G004"] == ("NO_REPLY", 0)
+    # the window closed at minute 60. Late replies: silent guests are told once; nobody is counted
+    late = {70: [(4, "yes"), (5, "maybe"), (6, "no"), (1, "thanks!"), (2, "yes please"), (3, "yes")], 80: [(4, "yes, really")]}
+    run(db, mail, 90, start_min=62, replies=late)
+    told = {n: [s for to, s, _ in mail.sent[before:] if to == email(n)] for n in range(1, 8)}
+    assert told[4] == ["[EV-01] RSVP window closed: Client Dinner"]       # once, however many times they write
+    assert told[5] == ["[EV-01] RSVP window closed: Client Dinner"]       # a "maybe" gets the same answer
+    for n in (1, 2, 3, 6, 7):
+        assert told[n] == [], n                                           # answered, declined, opted out, "no", silent
+    body = next(b for to, s, b in mail.sent[before:] if to == email(4))
+    assert "RSVP window closed at" in body and "contact the host directly" in body and "attending" not in body.lower().split("window")[0]
+    f = finals(db)
+    assert f["G004"] == ("NO_REPLY", 0) and f["G001"] == ("ATTENDING", 1) and f["G002"] == ("DECLINED", 0)   # nothing changed
+    assert db.execute("SELECT note FROM inbox WHERE guest_id='G004' ORDER BY at").fetchone()[0].endswith("the guest was told")
+    assert sum(1 for to, s, _ in mail.sent if s.endswith("Final headcount")) == 1                          # still one report
+    # the inbox is read while the event is recent, and left alone once 72 hours have passed
+    n_before = len(fetches)
+    engine.tick(db, mail, fake_parse, T0 + (60 + 71 * 60) * MIN)
+    assert len(fetches) == n_before + 1
+    engine.tick(db, mail, fake_parse, T0 + (60 + 73 * 60) * MIN)
+    assert len(fetches) == n_before + 1
+
+
+def test_a_late_reply_is_held_while_the_reader_is_down():
+    db, mail = setup(n=2, window=60)
+    run(db, mail, 61)
+    mail.queue.append({"msg_id": "l1", "from": email(1), "subject": "Re: [EV-01] Invitation", "body": "yes, I would like to come with my wife",
+                       "at": T0 + 70 * MIN})
+
+    def down(body):
+        raise OSError("429 quota")
+    engine.tick(db, mail, down, T0 + 71 * MIN)
+    assert not [s for to, s, _ in mail.sent if "RSVP window closed" in s]
+    assert db.execute("SELECT COUNT(*) FROM inbox WHERE msg_id='l1'").fetchone()[0] == 0     # held, not judged
+    mail.queue.append({"msg_id": "l1", "from": email(1), "subject": "Re: [EV-01] Invitation", "body": "yes, I would like to come with my wife",
+                       "at": T0 + 70 * MIN})
+    engine.tick(db, mail, fake_parse, T0 + 72 * MIN)
+    assert len([s for to, s, _ in mail.sent if "RSVP window closed" in s]) == 1
 
 
 if __name__ == "__main__":

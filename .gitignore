@@ -1,9 +1,10 @@
-.env
+
+
 *.db
-__pycache__/
-.venv/
-
-.vercel
+.env
 .env*
-
+.venv/
+.vercel
+__pycache__/
+brag-output*/
 brag-output/

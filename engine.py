@@ -224,6 +224,16 @@ def thanks_text(ev, g, plus_ones, dietary):
             f"{GUEST_SIGNATURE}")
 
 
+def late_text(ev, g):
+    return (f"{_dear(g)}\n\n"
+            f"Thank you for getting back to us about {ev['name']}.\n\n"
+            f"We are sorry to say that the RSVP window closed at {_clock(_close_at(ev))}, and the final headcount "
+            "has already been sent to the host, so we were not able to include your reply. "
+            "If you would still like to attend, please contact the host directly.\n\n"
+            "Thank you for your understanding.\n\n"
+            f"{GUEST_SIGNATURE}")
+
+
 def waitlist_text(ev, g):
     return (f"{_dear(g)}\n\n"
             f"Thank you for your reply regarding {ev['name']}, and for your interest in joining us.\n\n"
@@ -311,6 +321,17 @@ def handle_reply(db, mail, parse, msg, now):
     parsed = None
     if g is not None and (g["closed"] or msg["at"] >= _close_at(g)):
         note = "arrived after the RSVP window closed"
+        if g["state"] in ("NEW", "INVITED", "CLARIFYING", "UNCLEAR") and not g["no_contact"]:
+            try:
+                p = parse(msg["body"])
+            except Exception as e:  # reader down: hold it, read it again next tick
+                print(f"late reply from {g['guest_id']} held, reader unavailable: {e}")
+                return False
+            if p["attending"] != "no" and not p["stop_emails"]:  # a "no" or "stop" needs no answer
+                ev = db.execute("SELECT * FROM events WHERE event_id=?", (g["event_id"],)).fetchone()
+                _attempt(db, mail, ev, f"{g['guest_id']}:late", g["email"], f"RSVP window closed: {ev['name']}",
+                         late_text(ev, g), now, rich=True)
+                note += "; the guest was told"
     elif g is not None and msg["at"] < g["started_at"] - 120:
         note = "dated before this event started"  # e.g. an old email from the same address, not a reply
     elif g is not None:
@@ -460,6 +481,16 @@ def open_events(db):
     return db.execute("SELECT COUNT(*) FROM events WHERE closed=0").fetchone()[0]
 
 
+LATE_HOURS = 72  # replies that arrive after an event closed are still read (and answered) for this long
+
+
+def watching(db, now):
+    """Events that still need the inbox read: open ones, and ones that closed recently, so that a late
+    reply is never left unanswered just because nothing is running any more."""
+    return db.execute("SELECT COUNT(*) FROM events WHERE closed=0 OR started_at + window_min * 60 > ?",
+                      (now - LATE_HOURS * 3600,)).fetchone()[0]
+
+
 def take_lease(db, now, seconds):
     """Only one ticking loop at a time (Vercel can start several). True if we got it."""
     with db:
@@ -486,8 +517,8 @@ def release_lease(db):
 
 
 def tick(db, mail, parse, now):
-    if not open_events(db):
-        return  # nothing to chase: don't even log in to the inbox
+    if not watching(db, now):
+        return  # nothing open and nothing recently closed: don't even log in to the inbox
     key = "last_uid:" + getattr(mail, "mailbox_id", "mailbox")  # a position in one mailbox means nothing in another
     row = db.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
     try:
