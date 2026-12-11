@@ -1316,6 +1316,87 @@ def test_a_late_reply_is_held_while_the_reader_is_down():
     assert len([s for to, s, _ in mail.sent if "RSVP window closed" in s]) == 1
 
 
+def test_deep_health_logs_in_to_gmail_and_reports_only_the_kind_of_failure():
+    import imaplib
+    import smtplib
+    import app
+    import mail
+
+    class Boom:
+        def __init__(self, *a, **k):
+            raise smtplib.SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted: secret-text")
+
+    class Fine:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def login(self, *a): return ("OK", [])
+        def select(self, *a, **k): return ("OK", [])
+
+    real_smtp, real_imap = smtplib.SMTP_SSL, imaplib.IMAP4_SSL
+    try:
+        gm = mail.Gmail("bot@gmail.com", "app password")
+        smtplib.SMTP_SSL, imaplib.IMAP4_SSL = Fine, Fine
+        assert gm.check() == {"smtp": True, "imap": True}
+        smtplib.SMTP_SSL = Boom                               # a revoked app password
+        out = gm.check()
+        assert out["smtp"] is False and out["smtp_error"] == "SMTPAuthenticationError" and out["imap"] is True
+        assert "secret-text" not in str(out) and "app password" not in str(out)   # never the message or the password
+        # the route: 503 when a login fails, 200 when both work, never calls Gmail more than once a minute
+        path = os.path.join(tempfile.mkdtemp(), "deep.db")
+        app.configure(False, path, gm, fake_parse)
+        app.DEEP.update(at=0.0, result={})
+        c = app.app.test_client()
+        r = c.get("/api/health?deep=1")
+        assert r.status_code == 503 and r.get_json()["gmail"]["smtp"] is False and r.get_json()["ok"] is False
+        smtplib.SMTP_SSL = Fine
+        assert c.get("/api/health?deep=1").status_code == 503      # cached for a minute
+        app.DEEP.update(at=0.0)
+        r = c.get("/api/health?deep=1")
+        assert r.status_code == 200 and r.get_json()["gmail"] == {"smtp": True, "imap": True}
+        assert "gmail" not in c.get("/api/health").get_json()      # the plain check stays fast and Gmail-free
+    finally:
+        smtplib.SMTP_SSL, imaplib.IMAP4_SSL = real_smtp, real_imap
+
+
+def test_every_language_and_time_zone_works_end_to_end():
+    import email as pyemail
+    import email.policy
+    import mail
+    names = ["सिसोदिया पीयूष", "محمد العلي", "张伟",
+             "Владимир Иванов", "José Núñez", "\U0001F680 Rocket Person", "O'Brien, \"Pat\" <x@y>", "N" * 190]
+    rows = [[f"G{i + 1:03}", n, f"user{i}@guest.test", "Yes" if i == 0 else "No"] for i, n in enumerate(names)]
+    event_name = "Dîner d’été \U0001F37D & Co – 晨宴"
+    wb = roster.workbook(rows, ["EV-Ü1", event_name, 20, HOST, 10, 60])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    db, mailbox = engine.connect(":memory:"), FakeMail()
+    event, errors, _ = process_upload(buf, db, mailbox, T0)
+    assert not errors, errors
+    for t in range(0, 70):
+        if t == 5:
+            mailbox.queue += [{"msg_id": f"w{i}", "from": f"user{i}@guest.test", "subject": "Re: [EV-Ü1] Invitation", "body": "yes+1", "at": T0 + 5 * MIN + i}
+                              for i in range(len(names))]
+        engine.tick(db, mailbox, fake_parse, T0 + t * MIN)
+    gm = mail.Gmail("bot@gmail.com", "app password")
+    built = []
+    gm._deliver = built.append
+    for to, subject, body in mailbox.sent:
+        (gm.send if to == HOST else gm.send_rich)(to, subject, body)
+    assert len(built) == len(mailbox.sent) > 2 * len(names)
+    for msg, (to, subject, body) in zip(built, mailbox.sent):
+        back = pyemail.message_from_bytes(msg.as_bytes(), policy=email.policy.default)   # what actually goes on the wire
+        assert back["Subject"] == subject and subject.startswith("[EV-Ü1] "), subject
+        assert back.get_body(preferencelist=("plain",)).get_content().strip() == body.strip()
+    final = next(b for to, s, b in mailbox.sent if s.endswith("Final headcount"))
+    assert final.count(" | ATTENDING | ") == len(names)                       # every name was seated, whatever script it is in
+    invite = next(b for to, s, b in mailbox.sent if "Invitation" in s)
+    assert " IST (" in invite and " UTC)" in invite                           # the deadline is readable in any time zone
+    html_ = mail.html_email(invite, "[EV-Ü1] Invitation: " + event_name)
+    assert "UTC)" in html_ and "\U0001F37D" in html_ and "&amp; Co" in html_
+
+
 if __name__ == "__main__":
     tests = [(k, v) for k, v in dict(globals()).items() if k.startswith("test_")]
     for name, fn in tests:

@@ -46,7 +46,7 @@ def html_email(text, subject=""):
     esc = html.escape
     label, title = _heading(subject)
     blocks = text.strip().replace("\r\n", "\n").split("\n\n")
-    deadline = re.search(r"\b\d{1,2}:\d{2} [AP]M IST\b", text)
+    deadline = re.search(r"\b\d{1,2}:\d{2} [AP]M IST(?: \(\d{2}:\d{2} UTC\))?", text)
     preheader = ""
     parts = []
     for i, block in enumerate(blocks):
@@ -249,6 +249,25 @@ class Gmail:
                 self.smtp = None  # stale or dropped connection: reconnect once
                 if attempt == 2:
                     raise
+
+    def check(self):
+        """Can we log in to Gmail right now, for sending (SMTP) and for reading (IMAP)? Nothing is sent or read.
+        Used by /api/health?deep=1. Only the kind of failure is reported, never a message or a secret."""
+        out = {}
+        try:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as s:
+                s.login(self.user, self.password)
+            out["smtp"] = True
+        except Exception as e:
+            out["smtp"], out["smtp_error"] = False, type(e).__name__
+        try:
+            with imaplib.IMAP4_SSL("imap.gmail.com", timeout=15) as m:
+                m.login(self.user, self.password)
+                m.select("INBOX", readonly=True)
+            out["imap"] = True
+        except Exception as e:
+            out["imap"], out["imap_error"] = False, type(e).__name__
+        return out
 
     def fetch(self, after_uid):
         """Inbox messages with UID > after_uid -> ([{msg_id, from, subject, body, at}], last_uid).

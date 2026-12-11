@@ -130,7 +130,7 @@
 {% block scripts %}
 <script>
 (function(){
-  var filter = 'all', timer = null, left = null, last = 0;
+  var filter = 'all', timer = null, left = null, last = 0, busy = false;
   function applyFilter(){
     document.querySelectorAll('.filter').forEach(function(b){ b.setAttribute('aria-pressed', b.dataset.filter === filter ? 'true' : 'false'); });
     document.querySelectorAll('tbody tr').forEach(function(r){ r.hidden = !(filter === 'all' || r.dataset.group === filter); });
@@ -139,17 +139,18 @@
   function startCountdown(){
     var el = document.getElementById('countdown');
     if (!el) { left = null; return; }
-    left = parseInt(el.dataset.seconds, 10) || 0; last = Date.now(); el.textContent = fmt(left);
+    left = parseInt(el.dataset.seconds, 10) || 0; last = performance.now(); el.textContent = fmt(left);
   }
   function tick(){
     var el = document.getElementById('countdown');
     if (!el || left === null) return;
-    var now = Date.now(); left = Math.max(0, left - Math.round((now - last) / 1000)); last = now;
+    var now = performance.now(); left = Math.max(0, left - Math.floor((now - last) / 1000)); last += Math.floor((now - last) / 1000) * 1000;
     el.textContent = left > 0 ? fmt(left) : 'closing now';
   }
   function closed(){ var h = document.getElementById('live-head'); return !h || h.dataset.closed === '1'; }
   function refresh(){
-    if (document.hidden) return;
+    if (document.hidden || busy) return;
+    busy = true;
     fetch(window.location.href, {headers: {'X-Requested-With': 'fetch'}}).then(function(r){ return r.text(); }).then(function(html){
       var doc = new DOMParser().parseFromString(html, 'text/html');
       document.querySelectorAll('[data-live]').forEach(function(el){
@@ -158,7 +159,7 @@
       });
       applyFilter(); startCountdown();
       if (closed() && timer) { clearInterval(timer); timer = null; }
-    }).catch(function(){});
+    }).catch(function(){}).then(function(){ busy = false; });
   }
   document.addEventListener('click', function(e){
     var f = e.target.closest('.filter');

@@ -18,7 +18,7 @@ never the caterer.
 | A good file starts the run | Download `/sample.xlsx`, replace the example emails with inboxes you can read, `POST` it: `200`, invitations arrive with subject `[EV-xx] Invitation: ...` |
 | Replies are understood | Reply to an invitation in your own words; `GET /api/events/<id>` shows the state, plus-ones and dietary needs it read |
 | Reminders, clarifying email, waitlist, escalation, final headcount | Use a short window (`reminder_gap_minutes` 2, `rsvp_window_minutes` 5) and watch the host inbox; the final email has one `G001 \| ATTENDING \| 2` line per guest |
-| Every rule is tested | `python test_all.py` (57 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
+| Every rule is tested | `python test_all.py` (59 tests) and `python eval_parse.py` (24 real replies); `/docs` maps each rule to its test |
 
 Machine-readable description of all of this: `/api` (JSON), `/llms.txt` (plain text), `/docs` (page).
 Live check on 30 Nov 2026: bad files rejected with nothing sent; a 4-guest event ran on production
@@ -141,7 +141,7 @@ happen in seconds. Delete `demo.db` to start fresh.
 ## Tests
 
 ```powershell
-.venv\Scripts\python test_all.py     # 57 tests: every rule on a fake clock, bad inputs, failures, the web page and API
+.venv\Scripts\python test_all.py     # 59 tests: every rule on a fake clock, bad inputs, failures, the web page and API
 .venv\Scripts\python eval_parse.py   # 24 real-world replies against the live model
 ```
 
@@ -196,6 +196,11 @@ fit the 1 seat left, so she was waitlisted and told.
 - A guest whose address the mail server permanently refuses is dropped after 2 tries (shown as `NO_REPLY`). Outages are
   never counted against anyone: they are retried.
 - Absurd values are rejected up front: a window or reminder gap over 10,080 minutes (a week), or a capacity over 100,000.
+- Anyone, anywhere: deadlines in guest emails show IST and the same moment in UTC, names and event titles in any script work in
+  subjects and bodies, the page works without JavaScript and on a very slow link (an upload whose answer is lost can simply be
+  sent again: the same file is never processed twice), and the countdown ignores the visitor's own clock.
+- `GET /api/health?deep=1` also logs in to Gmail for sending and reading (nothing is sent or read) and returns 503 if either
+  fails, so a revoked app password shows up at once. It reports only the kind of failure, and checks at most once a minute.
 - A reply that arrives after the window has closed is never counted (the final headcount has already gone out). The inbox is
   still read for 72 hours after a close, and a guest who had not answered in time gets one polite note that the window has
   closed and that they should contact the host. A guest who declined, opted out or had already answered gets nothing.

@@ -315,6 +315,9 @@ def api_event(eid):
     return (jsonify(status), 200) if status else (jsonify(ok=False, error=f"No event {eid}."), 404)
 
 
+DEEP = {"at": 0.0, "result": {}}
+
+
 @app.get("/api/health")
 def health():
     """For monitoring and for a quick 'is it really working' check. Booleans only: no secrets."""
@@ -325,9 +328,16 @@ def health():
     except Exception:
         traceback.print_exc()
         return jsonify(ok=False, error="database unreachable"), 503
-    return jsonify(ok=True, mode="demo" if CFG["demo"] else "email", open_events=open_events,
-                   seconds_since_last_tick=None if age is None else round(age),
-                   reply_reader_configured=bool(providers()))
+    out = dict(ok=True, mode="demo" if CFG["demo"] else "email", open_events=open_events,
+               seconds_since_last_tick=None if age is None else round(age),
+               reply_reader_configured=bool(providers()))
+    if request.args.get("deep") and hasattr(CFG["mail"], "check"):
+        now = time.time()
+        if now - DEEP["at"] > 60:  # a real login to Gmail, at most once a minute, whoever asks
+            DEEP.update(at=now, result=CFG["mail"].check())
+        out["gmail"] = DEEP["result"]
+        out["ok"] = bool(out["gmail"].get("smtp") and out["gmail"].get("imap"))
+    return jsonify(out), (200 if out["ok"] else 503)
 
 
 @app.route("/api/tick", methods=["GET", "POST"])

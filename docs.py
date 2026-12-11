@@ -81,7 +81,7 @@ SPEC = {
         "Replies are read by a model (plain ones locally); a window or reminder gap over 10,080 minutes or a capacity over 100,000 is rejected.",
         "A guest whose address the mail server permanently refuses is dropped after 2 tries and shows as NO_REPLY.",
     ],
-    "tests": "python test_all.py (57 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
+    "tests": "python test_all.py (59 tests, fake clock and mailbox) and python eval_parse.py (24 live replies).",
 }
 
 

@@ -198,7 +198,7 @@ vegetarian: 1</div>
             (j.errors || ['Something went wrong.']).map(function(m){ return '<li>' + esc(m) + '</li>'; }).join('') + '</ul></div>' + warn;
         }
       })
-      .catch(function(){ result.innerHTML = '<div class="notice notice-err"><h3>We could not reach the server.</h3><p>Check your connection and try again. Nothing was sent.</p></div>'; })
+      .catch(function(){ result.innerHTML = '<div class="notice notice-err"><h3>We could not confirm the upload.</h3><p>The connection dropped before we heard back, so it may have gone through: look under Your events below, or simply upload the same file again. The same file is never processed twice, so nothing is sent twice.</p></div>'; })
       .finally(function(){ button.removeAttribute('aria-busy'); button.textContent = 'Upload guest list'; });
   });
 })();

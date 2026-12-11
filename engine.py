@@ -125,6 +125,11 @@ def _clock(ts):
     return datetime.fromtimestamp(ts, IST).strftime("%I:%M %p IST").lstrip("0")
 
 
+def _when(ts):
+    """A time for a guest anywhere: the venue's IST, and the same moment in UTC."""
+    return f"{_clock(ts)} ({datetime.fromtimestamp(ts, timezone.utc):%H:%M} UTC)"
+
+
 def _send(db, mail, ev, key, to, subject, body, now, rich=False):
     """Send at most once per (event, key). Only ever to this event's guests or its host."""
     allowed = {ev["host_email"]} | {r[0] for r in db.execute(
@@ -179,7 +184,7 @@ def invite_text(ev, g):
             "We would be delighted to have you with us.\n\n"
             "To help us plan, please reply to this email and let us know:\n\n"
             f"{QUESTIONS}\n\n{EXAMPLE}\n\n"
-            f"Please reply by {_clock(_close_at(ev))}. "
+            f"Please reply by {_when(_close_at(ev))}. "
             "Seating is limited, and replies received after this time cannot be included.\n\n"
             f"{OPT_OUT}\n\n{GUEST_SIGNATURE}")
 
@@ -192,7 +197,7 @@ def reminder_text(ev, g, n):
     return (f"{_dear(g)}\n\n{intro}\n\n"
             "It only takes a moment. Please reply to this email and let us know:\n\n"
             f"{QUESTIONS}\n\n{EXAMPLE}\n\n"
-            f"Please reply by {_clock(_close_at(ev))}, when RSVPs close.\n\n"
+            f"Please reply by {_when(_close_at(ev))}, when RSVPs close.\n\n"
             f"{OPT_OUT}\n\n{GUEST_SIGNATURE}")
 
 
@@ -204,7 +209,7 @@ def clarify_text(ev, g):
             "  1. Will you be attending? (yes or no)\n"
             "  2. If yes, will you be bringing anyone, and how many people?\n"
             "  3. Do you, or anyone you bring, have any dietary requirements?\n\n"
-            f"If we do not receive a clear answer by {_clock(_close_at(ev))}, "
+            f"If we do not receive a clear answer by {_when(_close_at(ev))}, "
             "we will have to record you as not attending.\n\n"
             f"{GUEST_SIGNATURE}")
 
@@ -227,7 +232,7 @@ def thanks_text(ev, g, plus_ones, dietary):
 def late_text(ev, g):
     return (f"{_dear(g)}\n\n"
             f"Thank you for getting back to us about {ev['name']}.\n\n"
-            f"We are sorry to say that the RSVP window closed at {_clock(_close_at(ev))}, and the final headcount "
+            f"We are sorry to say that the RSVP window closed at {_when(_close_at(ev))}, and the final headcount "
             "has already been sent to the host, so we were not able to include your reply. "
             "If you would still like to attend, please contact the host directly.\n\n"
             "Thank you for your understanding.\n\n"
